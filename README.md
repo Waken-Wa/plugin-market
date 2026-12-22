@@ -5,70 +5,45 @@
 
 # Waken-Wa 插件市场
 
-[Waken-Wa Reporter](https://github.com/Waken-Wa/waken-wa-reporter) 的官方 WASM 插件与示例仓库。官方插件单独发布在 [Releases](https://github.com/Waken-Wa/plugin-market/releases)，在客户端左侧「插件」标签页安装。插件机制、权限和开发方式见 [`waken-wa-reporter/docs/plugins.md`](https://github.com/Waken-Wa/waken-wa-reporter/blob/main/docs/plugins.md)。
+[Waken-Wa Reporter](https://github.com/Waken-Wa/waken-wa-reporter) 的官方 WASM 插件、主题与开发示例仓库。
 
-| 插件 | 文件 | 作用 |
-| --- | --- | --- |
-| AI Agent 状态 | `ai-agent-status-<版本>.zip` | 统计本机 Claude Code、Codex 和 Whale 的用量，AI 工具活跃时作为状态上报 |
-| Discord 状态 | `discord-status-<版本>.zip` | 每次上报成功后，把当前应用和窗口标题同步到 Discord 个人状态 |
+- **下载发布包**：[Releases](https://github.com/Waken-Wa/plugin-market/releases)
+- **安装方式**：在客户端左侧栏 **「扩展」** 开启插件开关，支持**直接拖入单个或多个 `.zip` / `.wasm` 安装**，也支持本地多选或填写 URL 下载。
+- **开发教程（版本固定与变量规范）**：[**GUIDE.md**](./GUIDE.md) · 底层协议详见 [`waken-wa-reporter/docs/plugins.md`](https://github.com/Waken-Wa/waken-wa-reporter/blob/main/docs/plugins.md)
 
-## AI Agent 状态
+## 官方插件
 
-只读本机日志统计用量，不读取对话内容和密钥。
-
-- 每 10 秒统计一次今天的用量；有 AI 工具在「活跃窗口」内使用过时，用 AI 状态替换前台状态（可关闭）
-- 上报里附加 `metadata.aiAgent`：角色、心情、活跃来源、今日用量（按「用量精度」处理）、轮数
-- 日志很大时分批读取，每次最多读约 1.2 秒。刚启用时用量会在一分钟左右逐步补齐，之后每次只读新增内容
-- 插件设置里有「状态预览」，通过 IPC Bridge 实时显示插件算出的状态
-
-**权限**
-
-| 权限 | 用途 |
-| --- | --- |
-| 访问网络：`127.0.0.1` | 读取本机 Magpie 服务的剩余配额 |
-| 读写文件 | 读取 `${CODEX_HOME:-~/.codex}`、`${CLAUDE_CONFIG_DIR:-~/.claude}` 和设置里的 Whale 数据目录（只读使用） |
-| 运行界面脚本 | 设置里的状态预览 |
-| 改写上报 | 活跃时替换前台状态、附加 `aiAgent` |
-
-**设置**：活跃时替换前台状态、称呼、角色、用量精度、活跃窗口、「狂炫」阈值、Magpie 配额探测与端口、Whale 数据目录。
-
-## Discord 状态
-
-需要 Discord 桌面版正在运行，并在 [Discord 开发者后台](https://discord.com/developers/applications) 创建一个应用。
-
-- 每次上报成功后更新状态：第一行是应用名，第二行是窗口标题；关闭「显示窗口标题」时显示正在播放的歌曲
-- 显示内容变化时重新计时
-- 通过 IPC Bridge 连接 Discord 的本地管道（`discord-ipc-0` … `discord-ipc-9`），Discord 重启后下一次上报会自动重连
-- 客户端退出或停用插件时连接关闭，Discord 会清除状态
-
-**权限**
-
-| 权限 | 用途 |
-| --- | --- |
-| 连接本机程序：`discord-ipc-*` | 和 Discord 桌面版通信 |
-| 读取上报内容 | 拿到每次上报的应用、标题和播放内容 |
-
-**设置**：Application ID、显示窗口标题。
+| 插件 | 发布包 | 权限 | 作用 |
+| --- | --- | --- | --- |
+| [AI Agent 状态](./ai-agent-status) | `ai-agent-status-<版本>.zip` | 网络（`127.0.0.1`）、目录、界面脚本、改写上报 | 只读统计本机 Claude Code、Codex 和 Whale 用量，活跃时作为状态上报并附带网站卡片 |
+| [Discord 状态](./discord-status) | `discord-status-<版本>.zip` | 本地 IPC（`discord-ipc-*`）、读取上报 | 每次上报成功后同步当前应用、窗口标题或播放歌曲到 Discord 个人状态 |
+| [Material Design 3 主题](./md3-theme) | `md3-theme-<版本>.zip` | 界面样式、界面脚本 | 将客户端界面改造为 Material Design 3（Material You）风格，内置 5 套动态色调、浅色/深色/跟随系统与圆角风格 |
 
 ## 示例插件：网站卡片
 
-[`examples/`](examples/) 里的三个插件演示怎样在 Waken-Wa 网站上显示自己的卡片（`metadata.plugins.<插件 id>.display`，见 [`docs/plugins.md`](https://github.com/Waken-Wa/waken-wa-reporter/blob/main/docs/plugins.md#在网站上显示)）。它们不随 Release 发布，需要时自己构建。站点要支持插件卡片，并在后台「插件卡片」里注册对应插件后才会显示；卡片样式可以在那里单独写 CSS。
+[`examples/`](./examples/) 展示如何在 Waken-Wa 网站首页与状态卡渲染自定义卡片（`metadata.plugins.<id>.display`，最多 3 行）。示例不随 Release 发布，可按需自行编译：
 
-| 插件 | 用到的能力 | 卡片 |
+| 插件 | 用到的能力 | 效果 |
 | --- | --- | --- |
-| [代码卡](examples/coding-card) `coding-card` | `transform` 改写窗口标题，`metadata` 附加卡片，插件内存记录今日时长 | 正在写的语言、项目和今日时长；默认把上报的标题改成「项目 - 编辑器」，文件名留在本机 |
-| [会议卡](examples/meeting-card) `meeting-card` | `force_rewrite` + `transform` 改写状态，`metadata` 附加卡片 | Zoom、Teams、腾讯会议等在前台时，状态改为「会议中」，不上报会议标题，卡片显示已开多久。状态改写不受 reporter 的普通上报开关控制 |
-| [天气卡](examples/weather-card) `weather-card` | `allowed_hosts` 联网，结果缓存 | 设置地点的当前天气（Open-Meteo）；获取失败时保留上一次的卡片，不影响上报 |
+| [`coding-card`](./examples/coding-card) | `transform` + `metadata` + 实例内存计时 | 展示当前语言、项目和今日编码时长，默认隐藏具体文件名 |
+| [`meeting-card`](./examples/meeting-card) | `force_rewrite` + `transform` + `metadata` | 检测到会议软件时强制改写为「会议中」并统计会议时长 |
+| [`weather-card`](./examples/weather-card) | `allowed_hosts` 联网 + 缓存 | 拉取设定地点的实时天气（Open-Meteo），失败时保留上次结果 |
 
-三个插件都只在 `server.pluginDisplay` 存在时才发卡片，旧版站点不受影响。构建后把 `plugin.yaml` 和 `target/wasm32-wasip1/release/<名称>.wasm`（改名为 `plugin.wasm`）放进同一个文件夹，在客户端左侧「插件」标签页里点「打开插件目录」把文件夹放进去，再在列表里打开开关并确认权限；也可以把文件夹里的内容打成 zip，用文件按钮安装。
+## 固定构建基线
 
-## 构建
+本仓库通过 [`rust-toolchain.toml`](./rust-toolchain.toml) 与根目录 [`Cargo.toml`](./Cargo.toml) 严格锁定版本：
 
-需要 Rust 和 `wasm32-wasip1` 目标：
+- 客户端要求：`waken-wa-reporter >= 1.0.1`（宿主 `extism = "=1.42.0"`）
+- 锁定依赖：`extism-pdk = "=1.4.1"`、`serde = "=1.0.230"`、`serde_json = "=1.0.157"`
+- 编译目标：`wasm32-wasip1`
 
 ```bash
 rustup target add wasm32-wasip1
+cargo fmt --all --check
+cargo check --locked --target wasm32-wasip1
 bash package.sh
 ```
 
-产物在 `dist/`：每个插件一个文件夹（可以直接放进插件目录）和一个 zip（用于安装和发布）。
+打包产物位于 `dist/`：每个插件生成可热重载的目录 `dist/<id>/` 以及可直接拖入安装的 `dist/<id>-<version>.zip`。
+
+完整的开发步骤、客户端固定 CSS 变量表和避坑指南见 [**插件开发指南（GUIDE.md）**](./GUIDE.md)。

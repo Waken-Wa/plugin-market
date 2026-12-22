@@ -41,7 +41,7 @@ jobs:
         run: cargo fmt --all --check
 
       - name: check-wasm-plugins
-        run: cargo check --target wasm32-wasip1
+        run: cargo check --locked --target wasm32-wasip1
 
       - name: package-wasm-plugins
         run: bash package.sh

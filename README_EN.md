@@ -5,70 +5,45 @@
 
 # Waken-Wa Plugin Market
 
-Official WASM plugins and examples for [Waken-Wa Reporter](https://github.com/Waken-Wa/waken-wa-reporter). Official plugins are released separately on [Releases](https://github.com/Waken-Wa/plugin-market/releases) and installed from the **Extensions** sidebar tab. See [`waken-wa-reporter/docs/plugins.en.md`](https://github.com/Waken-Wa/waken-wa-reporter/blob/main/docs/plugins.en.md) for how plugins, permissions, and development work.
+Official WASM plugins, UI themes, and examples for [Waken-Wa Reporter](https://github.com/Waken-Wa/waken-wa-reporter).
 
-| Plugin | File | What it does |
+- **Downloads**: [Releases](https://github.com/Waken-Wa/plugin-market/releases)
+- **Install**: Open the sidebar **Extensions** tab in the desktop client, enable Plugins, and **drag and drop one or more `.zip` / `.wasm` packages** (or use the multi-file picker / URL input).
+- **Development Guide (Pinned Versions & CSS Variables)**: [**GUIDE_EN.md**](./GUIDE_EN.md) · Protocol reference: [`waken-wa-reporter/docs/plugins.en.md`](https://github.com/Waken-Wa/waken-wa-reporter/blob/main/docs/plugins.en.md)
+
+## Official Plugins
+
+| Plugin | Package | Permissions | What it does |
+| --- | --- | --- | --- |
+| [AI Agent Status](./ai-agent-status) | `ai-agent-status-<version>.zip` | Network (`127.0.0.1`), Filesystem, UI script, Activity control | Tracks local Claude Code, Codex, and Whale usage; reports status while active with an optional site card |
+| [Discord Status](./discord-status) | `discord-status-<version>.zip` | Local IPC (`discord-ipc-*`), Report access | Syncs the active app, window title, or playing media to Discord Rich Presence after each accepted report |
+| [Material Design 3 Theme](./md3-theme) | `md3-theme-<version>.zip` | UI style, UI script | Restyles the desktop client into Material Design 3 (Material You) with 5 color palettes, Light/Dark/System modes, and Standard/Expressive shapes |
+
+## Example Plugins: Site Cards
+
+[`examples/`](./examples/) demonstrate custom site cards (`metadata.plugins.<id>.display`, up to 3 rows). Build them locally when needed:
+
+| Plugin | Capabilities | Card |
 | --- | --- | --- |
-| AI agent status | `ai-agent-status-<version>.zip` | Counts local usage of Claude Code, Codex, and Whale, and reports it as your status while an AI tool is active |
-| Discord status | `discord-status-<version>.zip` | After each accepted report, shows the current app and window title as your Discord status |
+| [`coding-card`](./examples/coding-card) | `transform` + `metadata` + in-memory timer | Active language, project, and today's coding duration; keeps filenames private |
+| [`meeting-card`](./examples/meeting-card) | `force_rewrite` + `transform` + `metadata` | Forces status to "In a meeting" during Zoom/Teams/Tencent Meeting and tracks duration |
+| [`weather-card`](./examples/weather-card) | `allowed_hosts` HTTP + caching | Current weather via Open-Meteo; preserves last value on transient failures |
 
-## AI agent status
+## Pinned Build Baseline
 
-Reads local logs to count usage; conversations and keys are never read.
+Toolchain and crate versions are pinned via [`rust-toolchain.toml`](./rust-toolchain.toml) and root [`Cargo.toml`](./Cargo.toml):
 
-- Counts today's usage every 10 seconds; when an AI tool was used within the active window, the AI status replaces the foreground status (can be turned off)
-- Adds `metadata.aiAgent` to reports: persona, mood, active sources, today's tokens (per the token precision setting), and turns
-- Large logs are read in batches of about 1.2 seconds per call. Right after enabling, usage catches up within a minute or so; after that each call reads only new lines
-- **Status preview** in the plugin settings shows the status the plugin computes, live, through the IPC Bridge
-
-**Permissions**
-
-| Permission | Used for |
-| --- | --- |
-| Network access: `127.0.0.1` | Reading the remaining quota from the local Magpie service |
-| File access | Reading `${CODEX_HOME:-~/.codex}`, `${CLAUDE_CONFIG_DIR:-~/.claude}`, and the Whale data folder from settings (read only) |
-| Runs UI scripts | The status preview in settings |
-| Changes reports | Replacing the foreground status while active, and adding `aiAgent` |
-
-**Settings**: replace foreground status while active, nickname, persona, token precision, active window, feasting threshold, Magpie quota probe and port, Whale data folder.
-
-## Discord status
-
-Needs Discord desktop running and an app created in the [Discord Developer Portal](https://discord.com/developers/applications).
-
-- Updates after each accepted report: the first line is the app, the second the window title; with **Show window title** off, it shows the song that is playing
-- The timer restarts when what is shown changes
-- Connects to Discord's local pipe (`discord-ipc-0` … `discord-ipc-9`) through the IPC Bridge and reconnects on the next report after Discord restarts
-- The connection closes when the client exits or the plugin is turned off, and Discord clears the status
-
-**Permissions**
-
-| Permission | Used for |
-| --- | --- |
-| Local programs: `discord-ipc-*` | Talking to Discord desktop |
-| Reads reports | Getting the app, title, and media of each report |
-
-**Settings**: Application ID, show window title.
-
-## Example plugins: site cards
-
-The three plugins in [`examples/`](examples/) show how to put your own card on a Waken-Wa site (`metadata.plugins.<plugin id>.display`; see [`docs/plugins.en.md`](https://github.com/Waken-Wa/waken-wa-reporter/blob/main/docs/plugins.en.md#showing-up-on-the-site)). They are not published with releases; build them when you need them. A card shows once the site supports plugin cards and the owner registers the plugin on the admin Plugin cards tab, where each card can get its own CSS.
-
-| Plugin | Capabilities used | Card |
-| --- | --- | --- |
-| [Coding card](examples/coding-card) `coding-card` | `transform` rewrites the window title, `metadata` attaches the card, plugin memory counts today's time | The language, project and today's coding time; by default the reported title becomes "project - editor", so file names stay on this machine |
-| [Meeting card](examples/meeting-card) `meeting-card` | `force_rewrite` + `transform` rewrites the status, `metadata` attaches the card | While Zoom, Teams, Tencent Meeting and the like are in front, the status becomes "In a meeting" without the meeting title, and the rewrite is independent of the reporter's ordinary reporting switches |
-| [Weather card](examples/weather-card) `weather-card` | Network access through `allowed_hosts`, cached results | The current weather for the configured place (Open-Meteo); a failed fetch keeps the last card and never blocks reports |
-
-All three send a card only when `server.pluginDisplay` is present, so older sites are unaffected. After building, put `plugin.yaml` and `target/wasm32-wasip1/release/<name>.wasm` (renamed to `plugin.wasm`) in one folder, then in the **Extensions** sidebar tab click **Open plugin folder**, drop the folder in, and turn the plugin on in the list to confirm its permissions; or zip the folder contents and install the zip with the file button.
-
-## Building
-
-Requires Rust and the `wasm32-wasip1` target:
+- Client requirement: `waken-wa-reporter >= 1.0.1` (host `extism = "=1.42.0"`)
+- Pinned crates: `extism-pdk = "=1.4.1"`, `serde = "=1.0.230"`, `serde_json = "=1.0.157"`
+- Build target: `wasm32-wasip1`
 
 ```bash
 rustup target add wasm32-wasip1
+cargo fmt --all --check
+cargo check --locked --target wasm32-wasip1
 bash package.sh
 ```
 
-Output goes to `dist/`: one folder per plugin (drop it into the plugin folder) and one zip (for installing and releasing).
+Outputs are written to `dist/<id>/` (hot-reloadable folder) and `dist/<id>-<version>.zip` (ready for drag-and-drop install).
+
+For the step-by-step authoring guide, fixed CSS variable contract, and troubleshooting checklist, see [**GUIDE_EN.md**](./GUIDE_EN.md).

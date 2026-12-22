@@ -2,6 +2,7 @@
 members = [
   "ai-agent-status",
   "discord-status",
+  "md3-theme",
   "examples/coding-card",
   "examples/meeting-card",
   "examples/weather-card",

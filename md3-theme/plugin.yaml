@@ -1,0 +1,84 @@
+id: md3-theme
+name:
+  zh-CN: Material Design 3 主题
+  en-US: Material Design 3 Theme
+version: 1.0.0
+description:
+  zh-CN: 将 Waken-Wa Reporter 客户端界面改造成 Material Design 3（Material You）风格，支持 5 套动态色调、浅色/深色/跟随系统外观与圆角风格切换。不读取任何隐私或网络数据。
+  en-US: Restyles Waken-Wa Reporter with Material Design 3 (Material You) tonal surfaces, pill navigation indicators, M3 switches and buttons, 5 color palettes, and light/dark/system modes.
+entry: plugin.wasm
+hooks: []
+ui:
+  style: ui/style.css
+  script: ui/theme.js
+settings:
+  - key: color_scheme
+    type: select
+    label:
+      zh-CN: 动态色调
+      en-US: Color palette
+    help:
+      zh-CN: 选择 Material You 种子色板，实时切换全界面色调层级与强调色。
+      en-US: Choose a Material You tonal palette for surfaces, indicators, and accents.
+    default: violet
+    options:
+      - value: violet
+        label:
+          zh-CN: 经典紫罗兰
+          en-US: Baseline Violet
+      - value: blue
+        label:
+          zh-CN: 晴空蓝
+          en-US: Google Blue
+      - value: sage
+        label:
+          zh-CN: 森语绿
+          en-US: Botanical Sage
+      - value: terracotta
+        label:
+          zh-CN: 暖陶红
+          en-US: Warm Rose
+      - value: teal
+        label:
+          zh-CN: 海盐青
+          en-US: Ocean Teal
+  - key: appearance
+    type: select
+    label:
+      zh-CN: 外观模式
+      en-US: Appearance
+    help:
+      zh-CN: 切换浅色、深色或跟随系统深浅色偏好。
+      en-US: Switch between Light, Dark, or System color scheme.
+    default: light
+    options:
+      - value: light
+        label:
+          zh-CN: 浅色
+          en-US: Light
+      - value: dark
+        label:
+          zh-CN: 深色
+          en-US: Dark
+      - value: system
+        label:
+          zh-CN: 跟随系统
+          en-US: System
+  - key: shape_style
+    type: select
+    label:
+      zh-CN: 形状风格
+      en-US: Shape style
+    help:
+      zh-CN: 标准为经典 MD3 圆角比例，表现力风格提供更圆润的容器与按钮造型。
+      en-US: Standard uses canonical MD3 corners; Expressive increases corner roundness across cards and controls.
+    default: standard
+    options:
+      - value: standard
+        label:
+          zh-CN: 标准圆角
+          en-US: Standard
+      - value: expressive
+        label:
+          zh-CN: 圆润表现力
+          en-US: Expressive
