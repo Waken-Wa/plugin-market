@@ -3,9 +3,9 @@
   <span>[<a href="./README.md">简体中文</a>]</span>
 </div>
 
-# Official plugins
+# Waken-Wa Plugin Market
 
-Official WASM plugins for Waken-Wa Reporter. They are released separately on [Releases](https://github.com/Waken-Wa/waken-wa-reporter/releases) and installed under **Settings → Extensions → Plugins**. See [`docs/plugins.en.md`](../docs/plugins.en.md) for how plugins, permissions, and development work.
+Official WASM plugins and examples for [Waken-Wa Reporter](https://github.com/Waken-Wa/waken-wa-reporter). Official plugins are released separately on [Releases](https://github.com/Waken-Wa/plugin-market/releases) and installed from the **Extensions** sidebar tab. See [`waken-wa-reporter/docs/plugins.en.md`](https://github.com/Waken-Wa/waken-wa-reporter/blob/main/docs/plugins.en.md) for how plugins, permissions, and development work.
 
 | Plugin | File | What it does |
 | --- | --- | --- |
@@ -52,7 +52,7 @@ Needs Discord desktop running and an app created in the [Discord Developer Porta
 
 ## Example plugins: site cards
 
-The three plugins in [`examples/`](examples/) show how to put your own card on a Waken-Wa site (`metadata.plugins.<plugin id>.display`; see [`docs/plugins.en.md`](../docs/plugins.en.md#showing-up-on-the-site)). They are not published with releases; build them when you need them. A card shows once the site supports plugin cards and the owner registers the plugin on the admin Plugin cards tab, where each card can get its own CSS.
+The three plugins in [`examples/`](examples/) show how to put your own card on a Waken-Wa site (`metadata.plugins.<plugin id>.display`; see [`docs/plugins.en.md`](https://github.com/Waken-Wa/waken-wa-reporter/blob/main/docs/plugins.en.md#showing-up-on-the-site)). They are not published with releases; build them when you need them. A card shows once the site supports plugin cards and the owner registers the plugin on the admin Plugin cards tab, where each card can get its own CSS.
 
 | Plugin | Capabilities used | Card |
 | --- | --- | --- |
@@ -60,7 +60,7 @@ The three plugins in [`examples/`](examples/) show how to put your own card on a
 | [Meeting card](examples/meeting-card) `meeting-card` | `force_rewrite` + `transform` rewrites the status, `metadata` attaches the card | While Zoom, Teams, Tencent Meeting and the like are in front, the status becomes "In a meeting" without the meeting title, and the rewrite is independent of the reporter's ordinary reporting switches |
 | [Weather card](examples/weather-card) `weather-card` | Network access through `allowed_hosts`, cached results | The current weather for the configured place (Open-Meteo); a failed fetch keeps the last card and never blocks reports |
 
-All three send a card only when `server.pluginDisplay` is present, so older sites are unaffected. After building, put `plugin.yaml` and `target/wasm32-wasip1/release/<name>.wasm` (renamed to `plugin.wasm`) in one folder, then under Settings → Extensions → Plugins click **Open plugin folder**, drop the folder in, and turn the plugin on in the list to confirm its permissions; or zip the folder contents and install the zip with the file button.
+All three send a card only when `server.pluginDisplay` is present, so older sites are unaffected. After building, put `plugin.yaml` and `target/wasm32-wasip1/release/<name>.wasm` (renamed to `plugin.wasm`) in one folder, then in the **Extensions** sidebar tab click **Open plugin folder**, drop the folder in, and turn the plugin on in the list to confirm its permissions; or zip the folder contents and install the zip with the file button.
 
 ## Building
 
