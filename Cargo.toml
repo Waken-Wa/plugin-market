@@ -1,6 +1,7 @@
 [workspace]
 members = [
   "ai-agent-status",
+  "bandport-sleep",
   "discord-status",
   "md3-theme",
   "examples/coding-card",
