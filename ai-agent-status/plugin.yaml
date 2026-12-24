@@ -9,13 +9,14 @@ description:
 entry: plugin.wasm
 hooks:
   - provide
+  - transform
   - metadata
   - on_message
 interval_ms: 10000
 allowed_hosts:
   - 127.0.0.1
 allowed_paths:
-  "${ANTIGRAVITY_HOME:-~/.gemini/antigravity}": /antigravity
+  "${ANTIGRAVITY_HOME:-~/.gemini/antigravity}/brain": /antigravity-brain
   "${CODEX_HOME:-~/.codex}": /codex
   "${CLAUDE_CONFIG_DIR:-~/.claude}": /claude
   "${MAGPIE_CONFIG_DIR:-~/.config/magpie}": /magpie

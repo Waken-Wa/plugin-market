@@ -230,7 +230,7 @@ fn read_lines<Record: DeserializeOwned>(path: &Path, limit: u64, mut consume: im
 }
 
 /// Each call reads at most this long, so it stays safely inside the host's
-/// 2-second call limit even alongside directory checks and the Magpie probe.
+/// 2-second call limit even alongside directory checks.
 const READ_BUDGET: Duration = Duration::from_millis(800);
 const MAX_LINE: u64 = 4 * 1024 * 1024;
 const FAST_SEEK_THRESHOLD: u64 = 4 * 1024 * 1024;
@@ -1197,7 +1197,6 @@ struct Activity {
     character: Option<&'static str>,
     antigravity_character: Option<&'static str>,
     magpie_character: Option<&'static str>,
-    port: Option<u16>,
 }
 
 fn discover_whale_dir(candidates: &[&'static str]) -> Option<&'static Path> {
@@ -1247,7 +1246,6 @@ fn collect_whale(root: &Path, now_ms: i64) -> Activity {
         return activity;
     }
     let magpie = read_json::<MagpieConfig>(&root.join("magpie.json")).unwrap_or_default();
-    activity.port = magpie.port.filter(|port| *port > 0);
     let config = read_json::<WhaleConfig>(&root.join("config.json")).unwrap_or_default();
     activity.character = [
         config.active_pic_group.as_deref(),
@@ -1384,12 +1382,6 @@ fn collect_whale(root: &Path, now_ms: i64) -> Activity {
     activity
 }
 
-#[derive(Default)]
-struct MagpieStatus {
-    online: bool,
-    low_quota: bool,
-}
-
 fn low_quota(value: &Value) -> bool {
     if value["enabled"] == false
         || value["active"] == false
@@ -1439,10 +1431,8 @@ fn low_quota(value: &Value) -> bool {
             .is_some_and(|items| items.iter().any(low_quota))
 }
 
-fn probe_magpie(port: u16) -> Option<MagpieStatus> {
-    if port == 0 {
-        return None;
-    }
+/// Whether any quota is low; `None` when the port does not answer like Magpie.
+fn magpie_low_quota(port: u16) -> Option<bool> {
     // Goes through the host's HTTP client; plugin.yaml allows only 127.0.0.1.
     let request = HttpRequest::new(format!("http://127.0.0.1:{port}/v1/magpie/quotas"));
     let response = http::request::<String>(&request, None).ok()?;
@@ -1451,19 +1441,31 @@ fn probe_magpie(port: u16) -> Option<MagpieStatus> {
     }
     let quotas: Value = serde_json::from_slice(&response.body()).ok()?;
     let data = quotas.get("data").unwrap_or(&quotas);
-    if !data.is_object() && !data.is_array() {
-        return None;
-    }
-    Some(MagpieStatus {
-        online: true,
-        low_quota: low_quota(data),
-    })
+    (data.is_object() || data.is_array()).then(|| low_quota(data))
+}
+
+/// `rows` holds only the newest requests, at most 500; `by` sums the whole day.
+#[derive(Deserialize)]
+struct MagpieUsageResponse {
+    rows: Vec<MagpieUsageRow>,
+    by: MagpieUsageTotals,
 }
 
 #[derive(Deserialize)]
-struct MagpieUsageResponse {
-    #[serde(default)]
-    rows: Vec<MagpieUsageRow>,
+struct MagpieUsageTotals {
+    agent: Vec<MagpieAgentTotal>,
+}
+
+#[derive(Deserialize)]
+struct MagpieAgentTotal {
+    id: String,
+    name: String,
+    calls: u64,
+    errors: u64,
+    input: u64,
+    output: u64,
+    cache_read: u64,
+    cache_write: u64,
 }
 
 #[derive(Deserialize)]
@@ -1475,28 +1477,20 @@ struct MagpieUsageRow {
     source: Option<String>,
     kind: Option<String>,
     model: Option<String>,
-    #[serde(rename = "in", default)]
-    input: u64,
-    #[serde(rename = "out", default)]
-    output: u64,
-    #[serde(default)]
-    cache_read: u64,
-    #[serde(default)]
-    cache_write: u64,
 }
 
-#[derive(Default)]
-struct MagpieUsageSnapshot {
-    sources: BTreeMap<&'static str, Stats>,
-    character: Option<&'static str>,
+fn magpie_source(id: Option<&str>, name: Option<&str>) -> &'static str {
+    id.and_then(normalize_source_id)
+        .or_else(|| name.and_then(normalize_source_id))
+        .unwrap_or("magpie")
 }
 
-/// Fetches today's agent usage directly from local Magpie (127.0.0.1:<port>)
-/// so agents routed through or tracked by Magpie are discovered automatically.
-fn probe_magpie_usage(port: u16, now_ms: i64) -> Option<MagpieUsageSnapshot> {
-    if port == 0 {
-        return None;
-    }
+/// Today's usage of every agent routed through or tracked by Magpie, and the
+/// persona matching the latest model.
+fn magpie_usage(
+    port: u16,
+    now_ms: i64,
+) -> Option<(BTreeMap<&'static str, Stats>, Option<&'static str>)> {
     let request = HttpRequest::new(format!(
         "http://127.0.0.1:{port}/v1/magpie/usage/requests?period=today&limit=500"
     ));
@@ -1504,34 +1498,34 @@ fn probe_magpie_usage(port: u16, now_ms: i64) -> Option<MagpieUsageSnapshot> {
     if !(200..300).contains(&response.status_code()) {
         return None;
     }
-    let parsed: MagpieUsageResponse = serde_json::from_slice(&response.body()).ok()?;
-    let mut snapshot = MagpieUsageSnapshot::default();
+    let usage: MagpieUsageResponse = serde_json::from_slice(&response.body()).ok()?;
+    let mut sources: BTreeMap<&'static str, Stats> = BTreeMap::new();
+    for total in usage.by.agent {
+        let stats = sources
+            .entry(magpie_source(Some(&total.id), Some(&total.name)))
+            .or_default();
+        stats.tokens = stats
+            .tokens
+            .saturating_add(total.input)
+            .saturating_add(total.output)
+            .saturating_add(total.cache_read)
+            .saturating_add(total.cache_write);
+        stats.turns += total.calls.saturating_sub(total.errors);
+    }
     let mut latest_model: Option<(i64, String)> = None;
-    for row in parsed.rows {
+    for row in usage.rows {
         if row.source.as_deref() == Some("probe") || row.kind.as_deref() == Some("model_list") {
             continue;
         }
-        let tokens = row
-            .input
-            .saturating_add(row.output)
-            .saturating_add(row.cache_read)
-            .saturating_add(row.cache_write);
-        if tokens == 0 {
-            continue;
-        }
         let Some(time) = row.t else { continue };
-        let source = row
-            .agent
-            .as_deref()
-            .and_then(normalize_source_id)
-            .or_else(|| row.agent_name.as_deref().and_then(normalize_source_id))
-            .unwrap_or("magpie");
-        let stats = snapshot.sources.entry(source).or_default();
-        if !stats.record_today(&time, now_ms) {
+        let source = magpie_source(row.agent.as_deref(), row.agent_name.as_deref());
+        if !sources
+            .entry(source)
+            .or_default()
+            .record_today(&time, now_ms)
+        {
             continue;
         }
-        stats.tokens = stats.tokens.saturating_add(tokens);
-        stats.turns = stats.turns.saturating_add(1);
         if let Some(model) = row.model.filter(|m| !m.is_empty()) {
             let ts = time.millis().unwrap_or_default();
             if latest_model.as_ref().is_none_or(|(prev, _)| ts >= *prev) {
@@ -1539,19 +1533,107 @@ fn probe_magpie_usage(port: u16, now_ms: i64) -> Option<MagpieUsageSnapshot> {
             }
         }
     }
-    snapshot.character = latest_model
+    let character = latest_model
         .as_ref()
         .and_then(|(_, model)| detect_character_from_group_name(model));
-    Some(snapshot)
+    Some((sources, character))
+}
+
+/// What Magpie last answered.
+struct MagpieSnapshot {
+    day: Option<NaiveDate>,
+    low_quota: bool,
+    sources: BTreeMap<&'static str, Stats>,
+    character: Option<&'static str>,
+}
+
+struct Magpie {
+    /// Requests in a row that were aborted.
+    failures: u32,
+    next_request: Option<Instant>,
+    snapshot: Option<MagpieSnapshot>,
+}
+
+static MAGPIE: Mutex<Magpie> = Mutex::new(Magpie {
+    failures: 0,
+    next_request: None,
+    snapshot: None,
+});
+
+const MAGPIE_INTERVAL: Duration = Duration::from_secs(10);
+/// Doubles with every failure in a row, up to 16 minutes. An aborted call never
+/// gives its stack back, and the plugin breaks after about 1000 of them.
+const MAGPIE_RETRY: Duration = Duration::from_secs(60);
+const MAGPIE_RETRY_DOUBLINGS: u32 = 4;
+
+/// The configured port, or the one Magpie or Whale wrote down. `None` when
+/// Magpie is not installed.
+fn magpie_port(settings: &AiAgentBridgeConfig) -> Option<u16> {
+    let default_port = AiAgentBridgeConfig::default().magpie_port;
+    if settings.magpie_port != 0 && settings.magpie_port != default_port {
+        return Some(settings.magpie_port);
+    }
+    let magpie_root = Path::new(MAGPIE_CONFIG_DIR);
+    discover_magpie_port(magpie_root)
+        .or_else(|| {
+            let whale = discover_whale_dir(&WHALE_CANDIDATE_DIRS)?;
+            read_json::<MagpieConfig>(&whale.join("magpie.json"))?
+                .port
+                .filter(|port| *port > 0)
+        })
+        .or_else(|| readable_directory(magpie_root).then_some(default_port))
+}
+
+/// Asks Magpie for quotas and usage; `collect_ai_agent_overlay` uses the answer.
+///
+/// When a request fails or runs into the 2-second call limit, the host aborts
+/// the whole hook call and nothing after the request runs. So this is called
+/// from a hook whose result does not matter, holds no lock during a request,
+/// and sets up the retry beforehand. `now` skips the wait, for a user's click.
+pub fn refresh_magpie(settings: &AiAgentBridgeConfig, now: bool) {
+    {
+        let mut magpie = MAGPIE.lock().unwrap();
+        if !now && magpie.next_request.is_some_and(|at| Instant::now() < at) {
+            return;
+        }
+        let wait = MAGPIE_RETRY * (1 << magpie.failures.min(MAGPIE_RETRY_DOUBLINGS));
+        *magpie = Magpie {
+            failures: magpie.failures + 1,
+            next_request: Some(Instant::now() + wait),
+            snapshot: None,
+        };
+    }
+    if !settings.enable_magpie_probe {
+        return;
+    }
+    let Some(port) = magpie_port(settings) else {
+        return;
+    };
+    let now_ms = crate::config::now_millis();
+    let snapshot = magpie_low_quota(port).map(|low_quota| {
+        let (sources, character) = magpie_usage(port, now_ms).unwrap_or_default();
+        MagpieSnapshot {
+            day: local_day(now_ms),
+            low_quota,
+            sources,
+            character,
+        }
+    });
+    *MAGPIE.lock().unwrap() = Magpie {
+        failures: 0,
+        next_request: Some(Instant::now() + MAGPIE_INTERVAL),
+        snapshot,
+    };
 }
 
 fn format_overlay(
     config: &AiAgentBridgeConfig,
     locale: BackendLocale,
     activity: Activity,
-    magpie: MagpieStatus,
+    magpie: Option<&MagpieSnapshot>,
     now_ms: i64,
 ) -> AiAgentOverlay {
+    let low_quota = magpie.is_some_and(|magpie| magpie.low_quota);
     let cutoff = now_ms - i64::from(config.active_window_minutes.clamp(1, 120)) * 60_000;
     let mut active_sources = Vec::new();
     let mut tokens = 0u64;
@@ -1584,7 +1666,7 @@ fn format_overlay(
         .or_else(|| PERSONAS.iter().find(|(id, _, _)| *id == auto))
         .copied()
         .unwrap_or(PERSONAS[0]);
-    let mood = if magpie.low_quota {
+    let mood = if low_quota {
         "exhausted"
     } else if active_sources.is_empty() {
         "idle"
@@ -1628,14 +1710,14 @@ fn format_overlay(
     };
     let preview = AiAgentStatusPreview {
         enabled: config.enabled,
-        active: !active_sources.is_empty() || magpie.low_quota,
+        active: !active_sources.is_empty() || low_quota,
         character: character.into(),
         mood: mood.into(),
         active_sources,
         today_tokens: display_tokens(tokens, &config.token_granularity),
         today_turns: turns,
         bowls_stacked: bowls,
-        magpie_online: magpie.online,
+        magpie_online: magpie.is_some(),
         process_name,
         process_title,
     };
@@ -1646,7 +1728,7 @@ fn format_overlay(
         "todayTokens": preview.today_tokens,
         "todayTurns": turns,
         "bowlsStacked": bowls,
-        "magpieOnline": magpie.online,
+        "magpieOnline": magpie.is_some(),
         "sanitized": true,
     });
     let mood_label = match (is_en, mood) {
@@ -1681,7 +1763,7 @@ fn format_overlay(
 /// exist on this machine is not mounted, and reading it finds nothing.
 const WHALE_CANDIDATE_DIRS: [&str; 3] = ["/whale", "/whale-desktop", "/whale-appdata"];
 const MAGPIE_CONFIG_DIR: &str = "/magpie";
-const ANTIGRAVITY_BRAIN_DIR: &str = "/antigravity/brain";
+const ANTIGRAVITY_BRAIN_DIR: &str = "/antigravity-brain";
 const CODEX_SESSIONS_DIR: &str = "/codex/sessions";
 const CLAUDE_PROJECTS_DIR: &str = "/claude/projects";
 
@@ -1755,43 +1837,22 @@ pub fn collect_ai_agent_overlay(
             totals.latest = totals.latest.max(stats.latest);
         }
     }
-    let default_port = AiAgentBridgeConfig::default().magpie_port;
-    let port = if settings.magpie_port == 0 || settings.magpie_port == default_port {
-        discover_magpie_port(Path::new(MAGPIE_CONFIG_DIR))
-            .or(activity.port)
-            .unwrap_or(default_port)
-    } else {
-        settings.magpie_port
-    };
-    let magpie = if settings.enable_magpie_probe {
-        probe_magpie(port)
-    } else {
-        None
-    };
-    if magpie.as_ref().is_some_and(|status| status.online) {
-        if let Some(usage) = probe_magpie_usage(port, now_ms) {
-            activity.magpie_character = usage.character;
-            for (source, stats) in usage.sources {
-                let has_native = activity
-                    .sources
-                    .get(source)
-                    .is_some_and(|existing| existing.tokens > 0 || existing.turns > 0);
-                let totals = activity.sources.entry(source).or_default();
-                if has_native {
-                    totals.latest = totals.latest.max(stats.latest);
-                } else {
-                    totals.tokens = totals.tokens.saturating_add(stats.tokens);
-                    totals.turns = totals.turns.saturating_add(stats.turns);
-                    totals.latest = totals.latest.max(stats.latest);
-                }
+    let magpie = MAGPIE.lock().unwrap();
+    let snapshot = magpie
+        .snapshot
+        .as_ref()
+        .filter(|snapshot| snapshot.day == today);
+    if let Some(usage) = snapshot {
+        activity.magpie_character = usage.character;
+        for (source, stats) in &usage.sources {
+            let totals = activity.sources.entry(source).or_default();
+            // Native logs win, so that nothing is counted twice.
+            if totals.tokens == 0 && totals.turns == 0 {
+                totals.tokens = stats.tokens;
+                totals.turns = stats.turns;
             }
+            totals.latest = totals.latest.max(stats.latest);
         }
     }
-    format_overlay(
-        settings,
-        locale,
-        activity,
-        magpie.unwrap_or_default(),
-        now_ms,
-    )
+    format_overlay(settings, locale, activity, snapshot, now_ms)
 }

@@ -30,10 +30,15 @@ export default function setup(waken) {
         output.textContent = waken.t(TEXT.idle);
       }
     };
+    // Fails while Magpie is not running; the preview then goes without it.
     const refresh = () =>
-      waken.bridge.call("preview").then(show, (error) => {
-        output.textContent = String(error);
-      });
+      waken.bridge
+        .call("magpie")
+        .catch(() => {})
+        .then(() => waken.bridge.call("preview"))
+        .then(show, (error) => {
+          output.textContent = String(error);
+        });
 
     element.querySelector("button").addEventListener("click", refresh);
     const stopListening = waken.bridge.on("preview", show);

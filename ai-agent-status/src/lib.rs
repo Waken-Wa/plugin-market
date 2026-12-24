@@ -3,9 +3,11 @@
 //!
 //! - `provide` (every `interval_ms`) collects usage, replaces the foreground
 //!   status while an agent is active, and pushes a `preview` event to the UI
+//! - `transform` changes nothing; it asks the local Magpie service for quotas and
+//!   usage, which the next `provide` uses. A failed request only loses this call
 //! - `metadata` attaches the sanitized usage as `aiAgent`, plus a plugin card
 //!   (`plugins.ai-agent-status.display`) when the server declares plugin display support
-//! - `on_message` answers `preview` requests from `ui/settings.js`
+//! - `on_message` answers `magpie` and `preview` requests from `ui/settings.js`
 
 mod bridge;
 mod config;
@@ -59,6 +61,14 @@ pub fn provide(Json(sample): Json<Value>) -> FnResult<Json<Value>> {
 }
 
 #[plugin_fn]
+pub fn transform(Json(sample): Json<Value>) -> FnResult<Json<Value>> {
+    if !screen_away(&sample) {
+        bridge::refresh_magpie(&config::AiAgentBridgeConfig::load()?, false);
+    }
+    Ok(Json(Value::Null))
+}
+
+#[plugin_fn]
 pub fn metadata(Json(sample): Json<Value>) -> FnResult<Json<Value>> {
     let last = LAST.lock().unwrap();
     let active = last
@@ -85,6 +95,10 @@ pub fn metadata(Json(sample): Json<Value>) -> FnResult<Json<Value>> {
 #[plugin_fn]
 pub fn on_message(Json(message): Json<Value>) -> FnResult<Json<Value>> {
     Ok(Json(match message["method"].as_str() {
+        Some("magpie") => {
+            bridge::refresh_magpie(&config::AiAgentBridgeConfig::load()?, true);
+            json!({ "result": null })
+        }
         Some("preview") => json!({ "result": collect()?.preview }),
         _ => json!({ "error": { "message": format!("unknown method: {}", message["method"]) } }),
     }))
