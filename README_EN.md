@@ -13,19 +13,21 @@ Official WASM plugins, UI themes, and examples for [Waken-Wa Reporter](https://g
 
 ## Official Plugins
 
-| Plugin | Package | Permissions | What it does |
-| --- | --- | --- | --- |
-| [AI Agent Status](./ai-agent-status) | `ai-agent-status-<version>.zip` | Network (`127.0.0.1`), Filesystem, UI script, Activity control | Tracks local Claude Code, Codex, and Whale usage; reports status while active with an optional site card |
-| [Discord Status](./discord-status) | `discord-status-<version>.zip` | Local IPC (`discord-ipc-*`), Report access | Syncs the active app, window title, or playing media to Discord Rich Presence after each accepted report |
-| [Material Design 3 Theme](./md3-theme) | `md3-theme-<version>.zip` | UI style, UI script | Restyles the desktop client into Material Design 3 (Material You) with 5 color palettes, Light/Dark/System modes, and Standard/Expressive shapes |
+| Plugin | Package | Platforms | Permissions | What it does |
+| --- | --- | --- | --- | --- |
+| [AI Agent Status](./ai-agent-status) | `ai-agent-status-<version>.zip` | Desktop | Network (`127.0.0.1`), Filesystem, UI script, Activity control | Tracks local Claude Code, Codex, and Whale usage; reports status while active with an optional site card |
+| [Discord Status](./discord-status) | `discord-status-<version>.zip` | Desktop | Local IPC (`discord-ipc-*`), Report access | Syncs the active app, window title, or playing media to Discord Rich Presence after each accepted report |
+| [Material Design 3 Theme](./md3-theme) | `md3-theme-<version>.zip` | Desktop, Android | UI style, UI script | Restyles the client into Material Design 3 (Material You) with 5 color palettes, Light/Dark/System modes, and Standard/Expressive shapes |
+
+"Desktop" means Windows, macOS, and Linux. Plugins that support Android declare `platforms` in `plugin.yaml` and need a client newer than v1.0.2; v1.0.2 and earlier refuse to load them.
 
 ## Example Plugins: Site Cards
 
-[`examples/`](./examples/) demonstrate custom site cards (`metadata.plugins.<id>.display`, up to 3 rows). Build them locally when needed:
+[`examples/`](./examples/) demonstrate custom site cards (`metadata.plugins.<id>.display`, up to 3 rows). Build them locally when needed. All three support desktop and Android:
 
 | Plugin | Capabilities | Card |
 | --- | --- | --- |
-| [`coding-card`](./examples/coding-card) | `transform` + `metadata` + in-memory timer | Active language, project, and today's coding duration; keeps filenames private |
+| [`coding-card`](./examples/coding-card) | `transform` + `metadata` + in-memory timer | Active language, project, and today's coding duration; keeps filenames private. On Android it recognizes Acode and Spck and shows only the editor and duration |
 | [`meeting-card`](./examples/meeting-card) | `force_rewrite` + `transform` + `metadata` | Forces status to "In a meeting" during Zoom/Teams/Tencent Meeting and tracks duration |
 | [`weather-card`](./examples/weather-card) | `allowed_hosts` HTTP + caching | Current weather via Open-Meteo; preserves last value on transient failures |
 
@@ -33,7 +35,7 @@ Official WASM plugins, UI themes, and examples for [Waken-Wa Reporter](https://g
 
 Toolchain and crate versions are pinned via [`rust-toolchain.toml`](./rust-toolchain.toml) and root [`Cargo.toml`](./Cargo.toml):
 
-- Client requirement: `waken-wa-reporter >= 1.0.1` (host `extism = "=1.42.0"`)
+- Client requirement: `waken-wa-reporter >= 1.0.1`, or newer than 1.0.2 for plugins that declare `platforms` (host `extism = "=1.42.0"`)
 - Pinned crates: `extism-pdk = "=1.4.1"`, `serde = "=1.0.230"`, `serde_json = "=1.0.157"`
 - Build target: `wasm32-wasip1`
 

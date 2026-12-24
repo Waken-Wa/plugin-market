@@ -2,10 +2,11 @@ id: coding-card
 name:
   zh-CN: 代码卡（示例）
   en-US: Coding card (example)
-version: 1.0.0
+version: 1.1.0
+platforms: [windows, macos, linux, android]
 description:
-  zh-CN: 前台是编辑器时，在网站上显示正在写的语言和项目，以及今天写代码的时长；默认把上报的窗口标题改成「项目 - 编辑器」，文件名留在本机。需要站点支持插件卡片，并在后台「插件卡片」里注册。
-  en-US: While an editor is in front, shows the language and project you are working on and today's coding time on the site; by default the reported window title becomes "project - editor", so file names stay on this machine. The site must support plugin cards and have this plugin registered on its Plugin cards tab.
+  zh-CN: 前台是编辑器时，在网站上显示正在写的语言和项目，以及今天写代码的时长；默认把上报的窗口标题改成「项目 - 编辑器」，文件名留在本机。Android 上识别 Acode 和 Spck，读不到文件和项目，只显示编辑器和时长。需要站点支持插件卡片，并在后台「插件卡片」里注册。
+  en-US: While an editor is in front, shows the language and project you are working on and today's coding time on the site; by default the reported window title becomes "project - editor", so file names stay on this machine. On Android it recognizes Acode and Spck, whose file and project cannot be read, so only the editor and time show. The site must support plugin cards and have this plugin registered on its Plugin cards tab.
 entry: plugin.wasm
 hooks:
   - transform

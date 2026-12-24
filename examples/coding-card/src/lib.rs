@@ -27,6 +27,14 @@ const EDITORS: [(&str, &str); 9] = [
     ("goland64", "GoLand"),
 ];
 
+/// Android editors by package name. Their window title is usually just the app
+/// name, so it is never read as a file or project.
+const ANDROID_EDITORS: [(&str, &str); 3] = [
+    ("com.foxdebug.acode", "Acode"),
+    ("com.foxdebug.acodefree", "Acode"),
+    ("io.spck", "Spck Editor"),
+];
+
 const LANGUAGES: [(&str, &str); 26] = [
     ("rs", "Rust"),
     ("ts", "TypeScript"),
@@ -93,6 +101,13 @@ fn editor(process: &str) -> Option<&'static str> {
         .map(|(_, label)| *label)
 }
 
+fn android_editor(package: &str) -> Option<&'static str> {
+    ANDROID_EDITORS
+        .iter()
+        .find(|(id, _)| *id == package)
+        .map(|(_, label)| *label)
+}
+
 /// VS Code: "● main.rs - project - Visual Studio Code"; JetBrains: "project – main.rs".
 fn file_and_project(title: &str) -> (Option<String>, Option<String>) {
     let normalized = title.replace('\u{2013}', "-");
@@ -156,15 +171,24 @@ fn setting_on(key: &str) -> Result<bool, Error> {
 
 #[plugin_fn]
 pub fn transform(Json(sample): Json<Value>) -> FnResult<Json<Value>> {
-    let editing = editor(sample["process_name"].as_str().unwrap_or_default()).map(|editor| {
-        let (file, project) =
-            file_and_project(sample["process_title"].as_str().unwrap_or_default());
-        Editing {
+    let process = sample["process_name"].as_str().unwrap_or_default();
+    let editing = if let Some(editor) = android_editor(process) {
+        Some(Editing {
             editor,
-            language: file.as_deref().and_then(language),
-            project,
-        }
-    });
+            language: None,
+            project: None,
+        })
+    } else {
+        editor(process).map(|editor| {
+            let (file, project) =
+                file_and_project(sample["process_title"].as_str().unwrap_or_default());
+            Editing {
+                editor,
+                language: file.as_deref().and_then(language),
+                project,
+            }
+        })
+    };
     let title = match &editing {
         Some(editing) if setting_on("hide_file_name")? => Some(match &editing.project {
             Some(project) => format!("{project} - {}", editing.editor),

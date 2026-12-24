@@ -1198,6 +1198,22 @@ body {
   font-weight: 600;
 }
 
+/* Phones keep the client's compact spacing instead of the desktop sizes above. */
+@media (max-width: 899px) {
+  .surface-group,
+  .stat-card {
+    padding: 14px;
+  }
+
+  .surface-group--box {
+    padding: 16px;
+  }
+
+  .page-header h2 {
+    font-size: 1.45rem;
+  }
+}
+
 /* ===== Plugin Settings Live Swatch Preview ===== */
 .md3-swatch-panel {
   display: grid;

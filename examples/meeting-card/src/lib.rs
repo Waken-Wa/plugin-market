@@ -10,13 +10,18 @@ use serde_json::{json, Value};
 
 const PLUGIN_ID: &str = "meeting-card";
 
-const MEETING_APPS: [(&str, &str); 6] = [
+/// Process names on the desktop, package names on Android.
+const MEETING_APPS: [(&str, &str); 10] = [
     ("zoom", "Zoom"),
     ("teams", "Microsoft Teams"),
     ("ms-teams", "Microsoft Teams"),
     ("wemeetapp", "腾讯会议"),
     ("webex", "Webex"),
     ("facetime", "FaceTime"),
+    ("us.zoom.videomeetings", "Zoom"),
+    ("com.microsoft.teams", "Microsoft Teams"),
+    ("com.tencent.wemeet.app", "腾讯会议"),
+    ("com.cisco.wx2.android", "Webex"),
 ];
 
 /// The meeting app seen by `transform` and when it came to the front; `metadata` reads it.

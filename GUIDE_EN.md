@@ -65,6 +65,7 @@ my-plugin-1.0.0.zip
 > 1. `plugin.yaml` must live at the zip root, **not** inside a nested top-level folder.
 > 2. Zip entry paths must use **POSIX forward slashes `/`** (e.g., `ui/style.css`). Avoid PowerShell `Compress-Archive` on Windows, which writes `ui\style.css`; use `bash package.sh` or a POSIX zip tool.
 > 3. `plugin.yaml` uses `deny_unknown_fields` — any unknown key fails plugin loading.
+> 4. Plugins that support Android must declare `platforms: [windows, macos, linux, android]`; without it, only the three desktop platforms are supported. Clients v1.0.2 and earlier do not know this field and refuse to load the plugin, so leave it out of desktop-only plugins.
 
 ### `ui.style` and `ui.script` Must Be File Paths
 

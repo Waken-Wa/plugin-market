@@ -69,6 +69,7 @@ my-plugin-1.0.0.zip
 > 1. `plugin.yaml` 必须直接位于 `.zip` 根目录，**不要再套一层父文件夹**。
 > 2. `.zip` 内的相对路径**必须使用正斜杠 `/`**（如 `ui/style.css`）。在 Windows 上请避免直接用 PowerShell `Compress-Archive`（会生成 `ui\style.css` 反斜杠，可能导致 macOS/Linux 解析失败），推荐使用 `bash package.sh` 或 POSIX zip 工具打包。
 > 3. `plugin.yaml` 启用了严格字段校验（`deny_unknown_fields`），出现任何未定义字段都会直接导致加载失败。
+> 4. 支持 Android 的插件必须写明 `platforms: [windows, macos, linux, android]`；不写等于只支持三个桌面平台。v1.0.2 及更早的客户端不认识这个字段，会拒绝加载，所以只在桌面运行的插件不要写。
 
 ### `ui.style` 与 `ui.script` 铁律
 

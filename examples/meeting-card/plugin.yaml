@@ -2,7 +2,8 @@ id: meeting-card
 name:
   zh-CN: 会议卡（示例）
   en-US: Meeting card (example)
-version: 1.0.0
+version: 1.1.0
+platforms: [windows, macos, linux, android]
 force_rewrite: true
 site:
   card_css: |

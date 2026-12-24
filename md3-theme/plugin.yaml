@@ -2,7 +2,8 @@ id: md3-theme
 name:
   zh-CN: Material Design 3 主题
   en-US: Material Design 3 Theme
-version: 1.0.0
+version: 1.1.0
+platforms: [windows, macos, linux, android]
 description:
   zh-CN: 将 Waken-Wa Reporter 客户端界面改造成 Material Design 3（Material You）风格，支持 5 套动态色调、浅色/深色/跟随系统外观与圆角风格切换。不读取任何隐私或网络数据。
   en-US: Restyles Waken-Wa Reporter with Material Design 3 (Material You) tonal surfaces, pill navigation indicators, M3 switches and buttons, 5 color palettes, and light/dark/system modes.
