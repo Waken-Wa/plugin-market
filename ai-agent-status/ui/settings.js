@@ -22,9 +22,13 @@ export default function setup(waken) {
       </div>`;
     const output = element.querySelector("[data-preview]");
     const show = (preview) => {
-      output.textContent = preview.active
-        ? `${preview.processName} · ${preview.processTitle}`
-        : waken.t(TEXT.idle);
+      if (preview.active) {
+        output.textContent = `${preview.processName} · ${preview.processTitle}`;
+      } else if (preview.todayTurns > 0 || (preview.todayTokens ?? 0) > 0) {
+        output.textContent = `${waken.t(TEXT.idle)} · ${preview.processTitle}`;
+      } else {
+        output.textContent = waken.t(TEXT.idle);
+      }
     };
     const refresh = () =>
       waken.bridge.call("preview").then(show, (error) => {

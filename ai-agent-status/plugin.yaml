@@ -2,10 +2,10 @@ id: ai-agent-status
 name:
   zh-CN: AI Agent 状态
   en-US: AI agent status
-version: 1.0.0
+version: 1.2.0
 description:
-  zh-CN: 只读统计本机 Claude Code、Codex 和 Whale 的用量，AI 工具活跃时作为状态上报。不读取对话内容和密钥。
-  en-US: Reads local usage of Claude Code, Codex, and Whale, and reports it as your status while an AI tool is active. Conversations and keys are never read.
+  zh-CN: 只读自动探索本机 Magpie、Whale、Antigravity、Claude Code 和 Codex 的状态与用量，AI 工具活跃时作为状态上报。不读取对话内容和密钥。
+  en-US: Automatically discovers local Magpie, Whale, Antigravity, Claude Code, and Codex usage (read-only), and reports it as your status while an AI tool is active. Conversations and keys are never read.
 entry: plugin.wasm
 hooks:
   - provide
@@ -15,8 +15,12 @@ interval_ms: 10000
 allowed_hosts:
   - 127.0.0.1
 allowed_paths:
+  "${ANTIGRAVITY_HOME:-~/.gemini/antigravity}": /antigravity
   "${CODEX_HOME:-~/.codex}": /codex
   "${CLAUDE_CONFIG_DIR:-~/.claude}": /claude
+  "${MAGPIE_CONFIG_DIR:-~/.config/magpie}": /magpie
+  "${WHALE_DATA_DIR:-~/Desktop/DeepSeek-Magpie-Whale/data}": /whale-desktop
+  "${APPDATA:-~/.config}/DS Desktop Whale": /whale-appdata
   "{setting:whale_data_dir}": /whale
 ui:
   script: ui/settings.js
@@ -86,11 +90,11 @@ settings:
   - key: enable_magpie_probe
     type: toggle
     label:
-      zh-CN: 探测 Magpie 配额
-      en-US: Probe Magpie quota
+      zh-CN: 自动探测 Magpie 服务
+      en-US: Auto-discover Magpie service
     help:
-      zh-CN: 读取本机 Magpie 服务（127.0.0.1）的剩余配额。
-      en-US: Read the remaining quota from the local Magpie service (127.0.0.1).
+      zh-CN: 自动连接本机 Magpie（127.0.0.1）读取配额与各 Agent 今日用量。
+      en-US: Connects to local Magpie (127.0.0.1) for remaining quota and today's agent usage.
     default: true
   - key: magpie_port
     type: number
@@ -98,15 +102,15 @@ settings:
       zh-CN: Magpie 端口
       en-US: Magpie port
     help:
-      zh-CN: 保持 3425 时沿用 Whale 配置中的端口。
-      en-US: 3425 follows the port in the Whale config.
+      zh-CN: 保持 3425（或 0）时自动从 Magpie / Whale 配置探测实际端口；其他值则锁定端口。
+      en-US: 3425 (or 0) auto-discovers the port from Magpie / Whale configs; other values lock the port.
     default: 3425
   - key: whale_data_dir
     type: text
     label:
-      zh-CN: Whale 数据目录
-      en-US: Whale data folder
+      zh-CN: Whale 数据目录（可选）
+      en-US: Whale data folder (optional)
     help:
-      zh-CN: DeepSeek-Magpie-Whale 的数据目录，留空则不统计 Whale。修改后会重新挂载这个目录。
-      en-US: The DeepSeek-Magpie-Whale data folder. Leave empty to skip Whale. Changing it remounts the folder.
+      zh-CN: 留空时自动探索桌面便携版与系统数据目录中的 Whale；若放在其他位置可手动填写。
+      en-US: Leave empty to auto-discover Whale in Desktop portable or system app data folders; set manually for custom paths.
     default: ""
