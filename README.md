@@ -15,7 +15,7 @@
 
 | 插件 | 发布包 | 权限 | 作用 |
 | --- | --- | --- | --- |
-| [AI Agent 状态](./ai-agent-status) | `ai-agent-status-<版本>.zip` | 网络（`127.0.0.1`）、目录、界面脚本、改写上报 | 只读统计本机 Claude Code、Codex 和 Whale 用量，活跃时作为状态上报并附带网站卡片 |
+| [AI Agent 状态](./ai-agent-status) | `ai-agent-status-<版本>.zip` | 网络（`127.0.0.1`）、目录、界面脚本、改写上报 | 自动探索并只读统计本机 Magpie、Whale、Antigravity、Claude Code 和 Codex 用量，活跃时作为状态上报并附带网站卡片 |
 | [Discord 状态](./discord-status) | `discord-status-<版本>.zip` | 本地 IPC（`discord-ipc-*`）、读取上报 | 每次上报成功后同步当前应用、窗口标题或播放歌曲到 Discord 个人状态 |
 | [Material Design 3 主题](./md3-theme) | `md3-theme-<版本>.zip` | 界面样式、界面脚本 | 将客户端界面改造为 Material Design 3（Material You）风格，内置 5 套动态色调、浅色/深色/跟随系统与圆角风格 |
 

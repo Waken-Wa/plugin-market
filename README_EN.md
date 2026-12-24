@@ -15,7 +15,7 @@ Official WASM plugins, UI themes, and examples for [Waken-Wa Reporter](https://g
 
 | Plugin | Package | Permissions | What it does |
 | --- | --- | --- | --- |
-| [AI Agent Status](./ai-agent-status) | `ai-agent-status-<version>.zip` | Network (`127.0.0.1`), Filesystem, UI script, Activity control | Tracks local Claude Code, Codex, and Whale usage; reports status while active with an optional site card |
+| [AI Agent Status](./ai-agent-status) | `ai-agent-status-<version>.zip` | Network (`127.0.0.1`), Filesystem, UI script, Activity control | Automatically discovers and tracks local Magpie, Whale, Antigravity, Claude Code, and Codex usage; reports status while active with an optional site card |
 | [Discord Status](./discord-status) | `discord-status-<version>.zip` | Local IPC (`discord-ipc-*`), Report access | Syncs the active app, window title, or playing media to Discord Rich Presence after each accepted report |
 | [Material Design 3 Theme](./md3-theme) | `md3-theme-<version>.zip` | UI style, UI script | Restyles the desktop client into Material Design 3 (Material You) with 5 color palettes, Light/Dark/System modes, and Standard/Expressive shapes |
 

@@ -53,15 +53,18 @@ const PERSONAS: [(&str, &str, &str); 8] = [
     ("glm", "智谱酱", "GLM"),
 ];
 
-const SOURCES: [(&str, &str); 8] = [
+const SOURCES: [(&str, &str); 11] = [
+    ("antigravity", "Antigravity"),
     ("codex", "Codex"),
     ("claude", "Claude"),
     ("cursor", "Cursor"),
     ("trae", "Trae"),
+    ("opencode", "OpenCode"),
     ("magpie", "Magpie"),
     ("whale", "Whale"),
     ("gemini", "Gemini"),
     ("kimi", "Kimi"),
+    ("deepseek", "DeepSeek"),
 ];
 
 pub fn scrub_sensitive_text(input: &str, max_chars: usize) -> String {
@@ -226,10 +229,151 @@ fn read_lines<Record: DeserializeOwned>(path: &Path, limit: u64, mut consume: im
     }
 }
 
-/// Each call reads at most this long, so it stays inside the host's 2-second
-/// call limit. Large logs are caught up over the next calls.
-const READ_BUDGET: Duration = Duration::from_millis(1200);
+/// Each call reads at most this long, so it stays safely inside the host's
+/// 2-second call limit even alongside directory checks and the Magpie probe.
+const READ_BUDGET: Duration = Duration::from_millis(800);
 const MAX_LINE: u64 = 4 * 1024 * 1024;
+const FAST_SEEK_THRESHOLD: u64 = 4 * 1024 * 1024;
+const FAST_SEEK_BACKTRACK: u64 = 128 * 1024;
+const SCAN_CACHE_TTL: Duration = Duration::from_secs(30);
+
+/// Checks if the prefix of `haystack` contains any of the ASCII needles
+/// (fast byte scan to skip deserializing multi-megabyte tool-output lines).
+fn contains_any_prefix(haystack: &[u8], max_prefix: usize, needles: &[&[u8]]) -> bool {
+    let slice = &haystack[..haystack.len().min(max_prefix)];
+    needles
+        .iter()
+        .any(|needle| slice.windows(needle.len()).any(|w| w == *needle))
+}
+
+/// Extracts an RFC3339 timestamp following `field` (e.g. `"timestamp":"` or
+/// `"created_at":"`) from the prefix of a JSONL line without full JSON parsing.
+fn extract_rfc3339_ms(line: &[u8], field: &[u8]) -> Option<i64> {
+    let pos = line.windows(field.len()).position(|w| w == field)?;
+    let rest = &line[pos + field.len()..];
+    let end = rest.iter().position(|&b| b == b'"')?;
+    let text = std::str::from_utf8(&rest[..end]).ok()?;
+    Some(DateTime::parse_from_rfc3339(text).ok()?.timestamp_millis())
+}
+
+/// Reads the next complete line starting at/after `pos` (after skipping the
+/// partial line at `pos` when `pos > 0`) and returns `(line_start, ts_ms)`.
+fn probe_line_timestamp(
+    file: &mut fs::File,
+    len: u64,
+    pos: u64,
+    field: &[u8],
+) -> Option<(u64, i64)> {
+    let mut cursor = pos;
+    if file.seek(SeekFrom::Start(cursor)).is_err() {
+        return None;
+    }
+    let mut buf = [0u8; 64 * 1024];
+    if cursor > 0 {
+        // Advance past the partial line containing `pos` to the next newline.
+        loop {
+            let n = file.read(&mut buf).ok()?;
+            if n == 0 {
+                return None;
+            }
+            if let Some(nl) = buf[..n].iter().position(|&b| b == b'\n') {
+                cursor += (nl + 1) as u64;
+                break;
+            }
+            cursor += n as u64;
+            if cursor >= len {
+                return None;
+            }
+        }
+    }
+    // Try up to 4 consecutive lines from `cursor` to find one with a timestamp.
+    for _ in 0..4 {
+        if cursor >= len || file.seek(SeekFrom::Start(cursor)).is_err() {
+            return None;
+        }
+        let mut prefix = [0u8; 512];
+        let n = file.read(&mut prefix).ok()?;
+        if n == 0 {
+            return None;
+        }
+        let slice = &prefix[..n];
+        let line_slice = match slice.iter().position(|&b| b == b'\n') {
+            Some(nl) => &slice[..nl],
+            None => slice,
+        };
+        if let Some(ts) = extract_rfc3339_ms(line_slice, field) {
+            return Some((cursor, ts));
+        }
+        // Advance to next newline.
+        if let Some(nl) = slice.iter().position(|&b| b == b'\n') {
+            cursor += (nl + 1) as u64;
+        } else {
+            cursor += n as u64;
+            loop {
+                let m = file.read(&mut buf).ok()?;
+                if m == 0 {
+                    return None;
+                }
+                if let Some(nl) = buf[..m].iter().position(|&b| b == b'\n') {
+                    cursor += (nl + 1) as u64;
+                    break;
+                }
+                cursor += m as u64;
+            }
+        }
+    }
+    None
+}
+
+/// For large chronological JSONL files (> 4 MiB), binary-searches to a safe
+/// line-aligned byte offset just before `day_start_ms` so multi-day logs
+/// (e.g. 100+ MiB) don't spend the whole read budget parsing old days.
+fn initial_offset_for_today(path: &Path, day_start_ms: i64, field: &[u8]) -> u64 {
+    let Some(len) = plain_metadata(path)
+        .filter(fs::Metadata::is_file)
+        .map(|metadata| metadata.len())
+    else {
+        return 0;
+    };
+    if len <= FAST_SEEK_THRESHOLD {
+        return 0;
+    }
+    let Ok(mut file) = fs::File::open(path) else {
+        return 0;
+    };
+    if let Some((_, first_ts)) = probe_line_timestamp(&mut file, len, 0, field) {
+        if first_ts >= day_start_ms {
+            return 0;
+        }
+    }
+    let mut lo: u64 = 0;
+    let mut hi: u64 = len;
+    for _ in 0..24 {
+        if hi.saturating_sub(lo) <= FAST_SEEK_BACKTRACK {
+            break;
+        }
+        let mid = lo + (hi - lo) / 2;
+        match probe_line_timestamp(&mut file, len, mid, field) {
+            Some((line_start, ts)) if ts < day_start_ms => lo = line_start.max(mid),
+            Some(_) => hi = mid,
+            None => hi = mid,
+        }
+    }
+    let target = lo.saturating_sub(FAST_SEEK_BACKTRACK);
+    if target == 0 {
+        return 0;
+    }
+    // Align to the next newline boundary.
+    if file.seek(SeekFrom::Start(target)).is_err() {
+        return 0;
+    }
+    let reader = BufReader::new(file);
+    let mut skip = Vec::new();
+    match reader.take(MAX_LINE).read_until(b'\n', &mut skip) {
+        Ok(n) if skip.ends_with(b"\n") => target + n as u64,
+        _ => 0,
+    }
+}
 
 /// Reads complete lines after `offset` until the end of the file or `deadline`
 /// and returns the offset to continue from. A last line without a newline is
@@ -238,6 +382,7 @@ fn read_new_lines<Record: DeserializeOwned>(
     path: &Path,
     offset: u64,
     deadline: Instant,
+    needles: &[&[u8]],
     mut consume: impl FnMut(Record),
 ) -> u64 {
     let Some(length) = plain_metadata(path)
@@ -246,6 +391,10 @@ fn read_new_lines<Record: DeserializeOwned>(
     else {
         return offset;
     };
+    let offset = if length < offset { 0 } else { offset };
+    if offset >= length || Instant::now() >= deadline {
+        return offset;
+    }
     let Ok(mut file) = fs::File::open(path) else {
         return offset;
     };
@@ -275,6 +424,9 @@ fn read_new_lines<Record: DeserializeOwned>(
             continue;
         }
         position += size as u64;
+        if !needles.is_empty() && !contains_any_prefix(&bytes, 1024, needles) {
+            continue;
+        }
         if let Ok(record) = serde_json::from_slice(&bytes) {
             consume(record);
         }
@@ -282,10 +434,15 @@ fn read_new_lines<Record: DeserializeOwned>(
     position
 }
 
-fn recent_files(root: &Path, now_ms: i64) -> Vec<PathBuf> {
+fn recent_files(root: &Path, now_ms: i64, deadline: Instant) -> (Vec<PathBuf>, bool) {
     let mut pending = vec![root.to_owned()];
     let mut files = Vec::new();
+    let mut completed = true;
     while let Some(folder) = pending.pop() {
+        if Instant::now() >= deadline {
+            completed = false;
+            break;
+        }
         if !readable_directory(&folder) {
             continue;
         }
@@ -316,7 +473,10 @@ fn recent_files(root: &Path, now_ms: i64) -> Vec<PathBuf> {
         }
     }
     files.sort_unstable_by(|left, right| right.cmp(left));
-    files.into_iter().take(40).map(|(_, path)| path).collect()
+    (
+        files.into_iter().take(40).map(|(_, path)| path).collect(),
+        completed,
+    )
 }
 
 #[derive(Deserialize)]
@@ -347,6 +507,14 @@ struct Stats {
 fn local_day(ms: i64) -> Option<NaiveDate> {
     DateTime::from_timestamp_millis(ms + crate::config::utc_offset_ms())
         .map(|date| date.date_naive())
+}
+
+fn local_day_start_ms(now_ms: i64) -> i64 {
+    let offset = crate::config::utc_offset_ms();
+    let local_ms = now_ms + offset;
+    let day_ms = 86_400_000i64;
+    let start_local = local_ms.div_euclid(day_ms) * day_ms;
+    start_local - offset
 }
 
 impl Stats {
@@ -417,6 +585,7 @@ struct CodexEvent {
 /// Counters for one Codex session file, as of `offset`.
 #[derive(Default)]
 struct CodexFile {
+    initialized: bool,
     offset: u64,
     started: u64,
     completed: u64,
@@ -431,82 +600,133 @@ struct CodexProgress {
     files: HashMap<PathBuf, CodexFile>,
     responses: HashSet<String>,
     latest: Option<i64>,
+    last_scan: Option<Instant>,
+    cached_paths: Vec<PathBuf>,
+}
+
+fn codex_today_files(root: &Path, now_ms: i64, deadline: Instant) -> Vec<PathBuf> {
+    let Some(today) = local_day(now_ms) else {
+        return Vec::new();
+    };
+    let day_dir = root.join(today.format("%Y/%m/%d").to_string());
+    if !readable_directory(&day_dir) {
+        return Vec::new();
+    }
+    recent_files(&day_dir, now_ms, deadline).0
 }
 
 fn collect_codex(
     progress: &mut CodexProgress,
     root: &Path,
     now_ms: i64,
+    day_start_ms: i64,
     deadline: Instant,
 ) -> Stats {
     let CodexProgress {
         files,
         responses,
         latest,
+        last_scan,
+        cached_paths,
     } = progress;
-    for path in recent_files(root, now_ms) {
+    if last_scan.is_none_or(|t| t.elapsed() >= SCAN_CACHE_TTL) {
+        let (found, completed) = recent_files(root, now_ms, deadline);
+        if completed || cached_paths.is_empty() {
+            *cached_paths = found;
+        }
+        if completed {
+            *last_scan = Some(Instant::now());
+        }
+    } else {
+        for path in codex_today_files(root, now_ms, deadline) {
+            if !cached_paths.contains(&path) {
+                cached_paths.insert(0, path);
+            }
+        }
+    }
+    const CODEX_NEEDLES: &[&[u8]] = &[
+        b"token_usage_record",
+        b"token_count",
+        b"task_started",
+        b"task_complete",
+        b"turn_context",
+    ];
+    for path in cached_paths.iter() {
+        if Instant::now() >= deadline {
+            break;
+        }
         let file = files.entry(path.clone()).or_default();
+        if !file.initialized {
+            file.offset = initial_offset_for_today(path, day_start_ms, b"\"timestamp\":\"");
+            file.initialized = true;
+        }
         let mut tracker = Stats {
             latest: *latest,
             ..Stats::default()
         };
-        file.offset = read_new_lines(&path, file.offset, deadline, |event: CodexEvent| {
-            let payload = event.payload;
-            let kind = if event.kind == "event_msg" {
-                &payload.kind
-            } else {
-                &event.kind
-            };
-            let kind = kind.as_str();
-            if !matches!(
-                kind,
-                "task_started"
-                    | "task_complete"
-                    | "turn_context"
-                    | "token_usage_record"
-                    | "token_count"
-            ) {
-                return;
-            }
-            file.has_records |= kind == "token_usage_record";
-            if !tracker.record_today(&event.timestamp, now_ms) {
-                return;
-            }
-            match kind {
-                "task_started" => file.started += 1,
-                "task_complete" => file.completed += 1,
-                "token_usage_record" => {
-                    if payload
-                        .response_id
-                        .is_some_and(|id| !id.is_empty() && !responses.insert(id))
-                    {
-                        return;
-                    }
-                    file.records += 1;
-                    let tokens = payload
-                        .usage
-                        .or(payload.turn_token_usage)
-                        .map_or(payload.total_tokens.unwrap_or_default(), |usage| {
-                            usage.count()
-                        });
-                    file.record_tokens = file.record_tokens.saturating_add(tokens);
+        file.offset = read_new_lines(
+            path,
+            file.offset,
+            deadline,
+            CODEX_NEEDLES,
+            |event: CodexEvent| {
+                let payload = event.payload;
+                let kind = if event.kind == "event_msg" {
+                    &payload.kind
+                } else {
+                    &event.kind
+                };
+                let kind = kind.as_str();
+                if !matches!(
+                    kind,
+                    "task_started"
+                        | "task_complete"
+                        | "turn_context"
+                        | "token_usage_record"
+                        | "token_count"
+                ) {
+                    return;
                 }
-                "token_count" => {
-                    let info = payload.info.unwrap_or_default();
-                    if let Some(usage) = info
-                        .last_token_usage
-                        .or(payload.last_token_usage)
-                        .or(payload.usage)
-                        .or(payload.turn_token_usage)
-                    {
-                        file.legacy = file.legacy.saturating_add(usage.count());
-                    } else if let Some(total) = info.total_token_usage {
-                        file.legacy = file.legacy.max(total.count());
-                    }
+                file.has_records |= kind == "token_usage_record";
+                if !tracker.record_today(&event.timestamp, now_ms) {
+                    return;
                 }
-                _ => {}
-            }
-        });
+                match kind {
+                    "task_started" => file.started += 1,
+                    "task_complete" => file.completed += 1,
+                    "token_usage_record" => {
+                        if payload
+                            .response_id
+                            .is_some_and(|id| !id.is_empty() && !responses.insert(id))
+                        {
+                            return;
+                        }
+                        file.records += 1;
+                        let tokens = payload
+                            .usage
+                            .or(payload.turn_token_usage)
+                            .map_or(payload.total_tokens.unwrap_or_default(), |usage| {
+                                usage.count()
+                            });
+                        file.record_tokens = file.record_tokens.saturating_add(tokens);
+                    }
+                    "token_count" => {
+                        let info = payload.info.unwrap_or_default();
+                        if let Some(usage) = info
+                            .last_token_usage
+                            .or(payload.last_token_usage)
+                            .or(payload.usage)
+                            .or(payload.turn_token_usage)
+                        {
+                            file.legacy = file.legacy.saturating_add(usage.count());
+                        } else if let Some(total) = info.total_token_usage {
+                            file.legacy = file.legacy.max(total.count());
+                        }
+                    }
+                    _ => {}
+                }
+            },
+        );
         *latest = tracker.latest;
     }
     let mut stats = Stats {
@@ -556,6 +776,7 @@ struct ClaudeEvent {
 /// Counters for one Claude Code project log, as of `offset`.
 #[derive(Default)]
 struct ClaudeFile {
+    initialized: bool,
     offset: u64,
     completed: u64,
     assistants: u64,
@@ -568,12 +789,15 @@ struct ClaudeProgress {
     messages: HashMap<String, u64>,
     tokens: u64,
     latest: Option<i64>,
+    last_scan: Option<Instant>,
+    cached_paths: Vec<PathBuf>,
 }
 
 fn collect_claude(
     progress: &mut ClaudeProgress,
     root: &Path,
     now_ms: i64,
+    day_start_ms: i64,
     deadline: Instant,
 ) -> Stats {
     let ClaudeProgress {
@@ -581,40 +805,65 @@ fn collect_claude(
         messages,
         tokens: total_tokens,
         latest,
+        last_scan,
+        cached_paths,
     } = progress;
-    for path in recent_files(root, now_ms) {
+    if last_scan.is_none_or(|t| t.elapsed() >= SCAN_CACHE_TTL) {
+        let (found, completed) = recent_files(root, now_ms, deadline);
+        if completed || cached_paths.is_empty() {
+            *cached_paths = found;
+        }
+        if completed {
+            *last_scan = Some(Instant::now());
+        }
+    }
+    const CLAUDE_NEEDLES: &[&[u8]] = &[b"\"assistant\"", b"\"turn_duration\""];
+    for path in cached_paths.iter() {
+        if Instant::now() >= deadline {
+            break;
+        }
         let file = files.entry(path.clone()).or_default();
+        if !file.initialized {
+            file.offset = initial_offset_for_today(path, day_start_ms, b"\"timestamp\":\"");
+            file.initialized = true;
+        }
         let mut tracker = Stats {
             latest: *latest,
             ..Stats::default()
         };
-        file.offset = read_new_lines(&path, file.offset, deadline, |event: ClaudeEvent| {
-            let duration =
-                event.kind == "system" && event.subtype.as_deref() == Some("turn_duration");
-            if (!duration && event.kind != "assistant")
-                || !tracker.record_today(&event.timestamp, now_ms)
-            {
-                return;
-            }
-            if duration {
-                file.completed += 1;
-                return;
-            }
-            let Some(message) = event.message else { return };
-            let usage = message.usage.unwrap_or_default();
-            let tokens = usage
-                .input_tokens
-                .saturating_add(usage.output_tokens)
-                .saturating_add(usage.cache_read_input_tokens)
-                .saturating_add(usage.cache_creation_input_tokens);
-            let previous = message.id.filter(|id| !id.is_empty()).and_then(|id| {
-                let maximum = tokens.max(messages.get(&id).copied().unwrap_or_default());
-                messages.insert(id, maximum)
-            });
-            file.assistants += u64::from(previous.is_none());
-            *total_tokens =
-                total_tokens.saturating_add(tokens.saturating_sub(previous.unwrap_or_default()));
-        });
+        file.offset = read_new_lines(
+            path,
+            file.offset,
+            deadline,
+            CLAUDE_NEEDLES,
+            |event: ClaudeEvent| {
+                let duration =
+                    event.kind == "system" && event.subtype.as_deref() == Some("turn_duration");
+                if (!duration && event.kind != "assistant")
+                    || !tracker.record_today(&event.timestamp, now_ms)
+                {
+                    return;
+                }
+                if duration {
+                    file.completed += 1;
+                    return;
+                }
+                let Some(message) = event.message else { return };
+                let usage = message.usage.unwrap_or_default();
+                let tokens = usage
+                    .input_tokens
+                    .saturating_add(usage.output_tokens)
+                    .saturating_add(usage.cache_read_input_tokens)
+                    .saturating_add(usage.cache_creation_input_tokens);
+                let previous = message.id.filter(|id| !id.is_empty()).and_then(|id| {
+                    let maximum = tokens.max(messages.get(&id).copied().unwrap_or_default());
+                    messages.insert(id, maximum)
+                });
+                file.assistants += u64::from(previous.is_none());
+                *total_tokens = total_tokens
+                    .saturating_add(tokens.saturating_sub(previous.unwrap_or_default()));
+            },
+        );
         *latest = tracker.latest;
     }
     Stats {
@@ -633,6 +882,172 @@ fn collect_claude(
     }
 }
 
+#[derive(Deserialize)]
+struct AntigravityEvent {
+    created_at: Timestamp,
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    input_tokens: u64,
+    #[serde(default)]
+    cache_read_tokens: u64,
+    #[serde(default)]
+    output_tokens: u64,
+    #[serde(default)]
+    tool_calls: Option<Vec<serde::de::IgnoredAny>>,
+}
+
+/// Counters for one Antigravity conversation transcript, as of `offset`.
+#[derive(Default)]
+struct AntigravityFile {
+    initialized: bool,
+    offset: u64,
+    started: u64,
+    completed: u64,
+    calls: u64,
+    tokens: u64,
+}
+
+#[derive(Default)]
+struct AntigravityProgress {
+    files: HashMap<PathBuf, AntigravityFile>,
+    latest: Option<i64>,
+    latest_model: Option<(i64, String)>,
+}
+
+fn recent_antigravity_transcripts(brain_root: &Path, now_ms: i64) -> Vec<PathBuf> {
+    if !readable_directory(brain_root) {
+        return Vec::new();
+    }
+    let Ok(entries) = fs::read_dir(brain_root) else {
+        return Vec::new();
+    };
+    let mut files = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if !kind.is_dir() {
+            continue;
+        }
+        let transcript = entry
+            .path()
+            .join(".system_generated")
+            .join("logs")
+            .join("transcript.jsonl");
+        let Some(modified) = plain_metadata(&transcript)
+            .filter(fs::Metadata::is_file)
+            .and_then(|metadata| metadata.modified().ok())
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        else {
+            continue;
+        };
+        let age = now_ms.saturating_sub(modified.as_millis() as i64);
+        if (0..=36 * 3_600_000).contains(&age) {
+            files.push((modified, transcript));
+        }
+    }
+    files.sort_unstable_by(|left, right| right.cmp(left));
+    files.into_iter().take(40).map(|(_, path)| path).collect()
+}
+
+fn collect_antigravity(
+    progress: &mut AntigravityProgress,
+    brain_root: &Path,
+    now_ms: i64,
+    day_start_ms: i64,
+    deadline: Instant,
+) -> (Stats, Option<&'static str>) {
+    let AntigravityProgress {
+        files,
+        latest,
+        latest_model,
+    } = progress;
+    const ANTIGRAVITY_NEEDLES: &[&[u8]] = &[
+        b"\"PLANNER_RESPONSE\"",
+        b"\"CHECKPOINT\"",
+        b"\"USER_INPUT\"",
+    ];
+    for path in recent_antigravity_transcripts(brain_root, now_ms) {
+        if Instant::now() >= deadline {
+            break;
+        }
+        let file = files.entry(path.clone()).or_default();
+        if !file.initialized {
+            file.offset = initial_offset_for_today(&path, day_start_ms, b"\"created_at\":\"");
+            file.initialized = true;
+        }
+        let mut tracker = Stats {
+            latest: *latest,
+            ..Stats::default()
+        };
+        file.offset = read_new_lines(
+            &path,
+            file.offset,
+            deadline,
+            ANTIGRAVITY_NEEDLES,
+            |event: AntigravityEvent| {
+                let kind = event.kind.as_str();
+                if !matches!(kind, "PLANNER_RESPONSE" | "CHECKPOINT" | "USER_INPUT") {
+                    return;
+                }
+                if !tracker.record_today(&event.created_at, now_ms) {
+                    return;
+                }
+                let ts = event.created_at.millis().unwrap_or_default();
+                match kind {
+                    "USER_INPUT" => {
+                        file.started += 1;
+                    }
+                    "PLANNER_RESPONSE" | "CHECKPOINT" => {
+                        let tokens = event
+                            .input_tokens
+                            .saturating_add(event.cache_read_tokens)
+                            .saturating_add(event.output_tokens);
+                        file.tokens = file.tokens.saturating_add(tokens);
+                        file.calls += 1;
+                        if kind == "PLANNER_RESPONSE"
+                            && event.status.as_deref() == Some("DONE")
+                            && event.tool_calls.as_ref().is_none_or(Vec::is_empty)
+                        {
+                            file.completed += 1;
+                        }
+                        if let Some(model) = event.model.filter(|m| !m.is_empty()) {
+                            if latest_model.as_ref().is_none_or(|(prev, _)| ts >= *prev) {
+                                *latest_model = Some((ts, model));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            },
+        );
+        *latest = tracker.latest;
+    }
+    let mut stats = Stats {
+        latest: *latest,
+        ..Stats::default()
+    };
+    for file in files.values() {
+        stats.tokens = stats.tokens.saturating_add(file.tokens);
+        stats.turns += if file.completed > 0 {
+            file.completed
+        } else if file.started > 0 {
+            file.started
+        } else {
+            file.calls
+        };
+    }
+    let detected = latest_model
+        .as_ref()
+        .and_then(|(_, model)| detect_character_from_group_name(model));
+    (stats, detected)
+}
+
 /// Where each log was read up to today. Lives as long as the plugin instance;
 /// a new day starts over, and so does a reload.
 #[derive(Default)]
@@ -640,6 +1055,7 @@ struct Progress {
     day: Option<NaiveDate>,
     codex: CodexProgress,
     claude: ClaudeProgress,
+    antigravity: AntigravityProgress,
 }
 
 static PROGRESS: Mutex<Option<Progress>> = Mutex::new(None);
@@ -655,6 +1071,7 @@ struct WhaleConfig {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Widget {
+    widget_body: Option<String>,
     pic_group: Option<String>,
     group: Option<String>,
 }
@@ -701,11 +1118,126 @@ struct HookEvent {
     output_tokens: Option<u64>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WhaleAuditLine {
+    at: Option<Timestamp>,
+    data: Option<WhaleAuditData>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WhaleAuditData {
+    stage: Option<String>,
+    notice: Option<WhaleAuditNotice>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WhaleAuditNotice {
+    at: Option<Timestamp>,
+    source: Option<String>,
+    interrupted: Option<bool>,
+    tokens: Option<Usage>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum AuditRecord {
+    Nested(WhaleAuditLine),
+    Flat(HookEvent),
+}
+
+fn normalize_source_id(raw: &str) -> Option<&'static str> {
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower.starts_with("antigravity") {
+        return Some("antigravity");
+    }
+    if lower.starts_with("claude") {
+        return Some("claude");
+    }
+    if lower.starts_with("codex") || lower.starts_with("openai") {
+        return Some("codex");
+    }
+    if lower.starts_with("kimi") {
+        return Some("kimi");
+    }
+    if lower.starts_with("gemini") {
+        return Some("gemini");
+    }
+    if lower.starts_with("cursor") {
+        return Some("cursor");
+    }
+    if lower.starts_with("trae") {
+        return Some("trae");
+    }
+    if lower.starts_with("opencode") {
+        return Some("opencode");
+    }
+    if lower.starts_with("deepseek") {
+        return Some("deepseek");
+    }
+    if lower.starts_with("whale") {
+        return Some("whale");
+    }
+    if lower.starts_with("magpie") {
+        return Some("magpie");
+    }
+    SOURCES
+        .iter()
+        .find(|(id, _)| *id == lower)
+        .map(|(id, _)| *id)
+}
+
 #[derive(Default)]
 struct Activity {
     sources: BTreeMap<&'static str, Stats>,
+    audit_sources: BTreeMap<&'static str, Stats>,
     character: Option<&'static str>,
+    antigravity_character: Option<&'static str>,
+    magpie_character: Option<&'static str>,
     port: Option<u16>,
+}
+
+fn discover_whale_dir(candidates: &[&'static str]) -> Option<&'static Path> {
+    let mut fallback: Option<&'static Path> = None;
+    for &candidate in candidates {
+        let path = Path::new(candidate);
+        if !readable_directory(path) {
+            continue;
+        }
+        if plain_metadata(&path.join("config.json")).is_some_and(|m| m.is_file())
+            || plain_metadata(&path.join("magpie.json")).is_some_and(|m| m.is_file())
+        {
+            return Some(path);
+        }
+        if fallback.is_none() {
+            fallback = Some(path);
+        }
+    }
+    fallback
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct MagpieGateway {
+    addr: Option<String>,
+    port: Option<u16>,
+}
+
+fn discover_magpie_port(magpie_root: &Path) -> Option<u16> {
+    if !readable_directory(magpie_root) {
+        return None;
+    }
+    let gateway = read_json::<MagpieGateway>(&magpie_root.join("gateway.json"))?;
+    gateway.port.filter(|port| *port > 0).or_else(|| {
+        gateway
+            .addr
+            .as_deref()
+            .and_then(|addr| addr.rsplit(':').next())
+            .and_then(|part| part.parse::<u16>().ok())
+            .filter(|port| *port > 0)
+    })
 }
 
 fn collect_whale(root: &Path, now_ms: i64) -> Activity {
@@ -719,6 +1251,10 @@ fn collect_whale(root: &Path, now_ms: i64) -> Activity {
     activity.character = [
         config.active_pic_group.as_deref(),
         config.pic_group.as_deref(),
+        config
+            .widget
+            .as_ref()
+            .and_then(|widget| widget.widget_body.as_deref()),
         config
             .widget
             .as_ref()
@@ -739,8 +1275,8 @@ fn collect_whale(root: &Path, now_ms: i64) -> Activity {
             .and_then(|entry| entry.enabled)
             != Some(false)
     };
-    let mut add = |source: &str, event: HookEvent| {
-        let Some(&(id, _)) = SOURCES.iter().find(|(id, _)| *id == source && enabled(id)) else {
+    let add_hook = |target: &mut BTreeMap<&'static str, Stats>, source: &str, event: HookEvent| {
+        let Some(id) = normalize_source_id(source).filter(|id| enabled(id)) else {
             return;
         };
         let Some(time) = event
@@ -753,7 +1289,7 @@ fn collect_whale(root: &Path, now_ms: i64) -> Activity {
         else {
             return;
         };
-        let stats = activity.sources.entry(id).or_default();
+        let stats = target.entry(id).or_default();
         if !stats.record_today(&time, now_ms) {
             return;
         }
@@ -800,7 +1336,7 @@ fn collect_whale(root: &Path, now_ms: i64) -> Activity {
                     let path = entry.path();
                     if path.extension().is_some_and(|ext| ext == "json") {
                         if let Some(event) = read_json(&path) {
-                            add(source, event);
+                            add_hook(&mut activity.sources, source, event);
                         }
                     }
                 }
@@ -810,9 +1346,37 @@ fn collect_whale(root: &Path, now_ms: i64) -> Activity {
     read_lines(
         &root.join("usage-audit.jsonl"),
         512 * 1024,
-        |mut event: HookEvent| {
-            if let Some(source) = event.source.take() {
-                add(&source, event);
+        |record: AuditRecord| match record {
+            AuditRecord::Nested(line) => {
+                let Some(data) = line.data else { return };
+                if data.stage.as_deref() != Some("complete") {
+                    return;
+                }
+                let Some(notice) = data.notice else { return };
+                let Some(source) = notice.source.as_deref().and_then(normalize_source_id) else {
+                    return;
+                };
+                if !enabled(source) {
+                    return;
+                }
+                let Some(time) = notice.at.or(line.at) else {
+                    return;
+                };
+                let stats = activity.audit_sources.entry(source).or_default();
+                if !stats.record_today(&time, now_ms) {
+                    return;
+                }
+                if let Some(usage) = notice.tokens {
+                    stats.tokens = stats.tokens.saturating_add(usage.count());
+                }
+                if notice.interrupted != Some(true) {
+                    stats.turns += 1;
+                }
+            }
+            AuditRecord::Flat(mut event) => {
+                if let Some(source) = event.source.take() {
+                    add_hook(&mut activity.audit_sources, &source, event);
+                }
             }
         },
     );
@@ -826,13 +1390,30 @@ struct MagpieStatus {
 }
 
 fn low_quota(value: &Value) -> bool {
-    if value["enabled"] == false || value["active"] == false {
+    if value["enabled"] == false
+        || value["active"] == false
+        || value["unlimited"] == true
+        || value["aside"] == true
+        || value["readError"].is_string()
+        || value["error"].is_string()
+    {
         return false;
     }
+    let has_total = value["total"].as_f64().is_some_and(|total| total > 0.0);
     let total = value["total"]
         .as_f64()
         .filter(|total| *total > 0.0)
         .unwrap_or(1.0);
+    let remaining_low = value["remaining"].as_f64().is_some_and(|remaining| {
+        if has_total {
+            remaining <= total * 0.1
+        } else if value["used"].is_number() {
+            // Magpie windows report `used` and `remaining` as 0..100 percentages.
+            remaining <= 10.0
+        } else {
+            remaining <= 0.1
+        }
+    });
     ["lowQuota", "low", "exhausted"]
         .iter()
         .any(|key| value[*key] == true)
@@ -842,11 +1423,9 @@ fn low_quota(value: &Value) -> bool {
         || value["remainingFraction"]
             .as_f64()
             .is_some_and(|fraction| fraction <= 0.1)
-        || value["remaining"]
-            .as_f64()
-            .is_some_and(|remaining| remaining <= total * 0.1)
+        || remaining_low
         || value.get("quota").is_some_and(low_quota)
-        || ["providers", "quotas"].iter().any(|key| {
+        || ["providers", "quotas", "windows"].iter().any(|key| {
             value[*key]
                 .as_object()
                 .is_some_and(|map| map.values().any(low_quota))
@@ -880,6 +1459,91 @@ fn probe_magpie(port: u16) -> Option<MagpieStatus> {
     })
 }
 
+#[derive(Deserialize)]
+struct MagpieUsageResponse {
+    #[serde(default)]
+    rows: Vec<MagpieUsageRow>,
+}
+
+#[derive(Deserialize)]
+struct MagpieUsageRow {
+    t: Option<Timestamp>,
+    agent: Option<String>,
+    #[serde(rename = "agentName")]
+    agent_name: Option<String>,
+    source: Option<String>,
+    kind: Option<String>,
+    model: Option<String>,
+    #[serde(rename = "in", default)]
+    input: u64,
+    #[serde(rename = "out", default)]
+    output: u64,
+    #[serde(default)]
+    cache_read: u64,
+    #[serde(default)]
+    cache_write: u64,
+}
+
+#[derive(Default)]
+struct MagpieUsageSnapshot {
+    sources: BTreeMap<&'static str, Stats>,
+    character: Option<&'static str>,
+}
+
+/// Fetches today's agent usage directly from local Magpie (127.0.0.1:<port>)
+/// so agents routed through or tracked by Magpie are discovered automatically.
+fn probe_magpie_usage(port: u16, now_ms: i64) -> Option<MagpieUsageSnapshot> {
+    if port == 0 {
+        return None;
+    }
+    let request = HttpRequest::new(format!(
+        "http://127.0.0.1:{port}/v1/magpie/usage/requests?period=today&limit=500"
+    ));
+    let response = http::request::<String>(&request, None).ok()?;
+    if !(200..300).contains(&response.status_code()) {
+        return None;
+    }
+    let parsed: MagpieUsageResponse = serde_json::from_slice(&response.body()).ok()?;
+    let mut snapshot = MagpieUsageSnapshot::default();
+    let mut latest_model: Option<(i64, String)> = None;
+    for row in parsed.rows {
+        if row.source.as_deref() == Some("probe") || row.kind.as_deref() == Some("model_list") {
+            continue;
+        }
+        let tokens = row
+            .input
+            .saturating_add(row.output)
+            .saturating_add(row.cache_read)
+            .saturating_add(row.cache_write);
+        if tokens == 0 {
+            continue;
+        }
+        let Some(time) = row.t else { continue };
+        let source = row
+            .agent
+            .as_deref()
+            .and_then(normalize_source_id)
+            .or_else(|| row.agent_name.as_deref().and_then(normalize_source_id))
+            .unwrap_or("magpie");
+        let stats = snapshot.sources.entry(source).or_default();
+        if !stats.record_today(&time, now_ms) {
+            continue;
+        }
+        stats.tokens = stats.tokens.saturating_add(tokens);
+        stats.turns = stats.turns.saturating_add(1);
+        if let Some(model) = row.model.filter(|m| !m.is_empty()) {
+            let ts = time.millis().unwrap_or_default();
+            if latest_model.as_ref().is_none_or(|(prev, _)| ts >= *prev) {
+                latest_model = Some((ts, model));
+            }
+        }
+    }
+    snapshot.character = latest_model
+        .as_ref()
+        .and_then(|(_, model)| detect_character_from_group_name(model));
+    Some(snapshot)
+}
+
 fn format_overlay(
     config: &AiAgentBridgeConfig,
     locale: BackendLocale,
@@ -903,9 +1567,15 @@ fn format_overlay(
         }
     }
     let auto = activity.character.unwrap_or(match dominant {
+        Some(("antigravity", _)) => activity
+            .antigravity_character
+            .or(activity.magpie_character)
+            .unwrap_or("gemini"),
         Some(("claude", _)) => "claude",
         Some(("codex", _)) => "gpt",
-        _ => "whale",
+        Some(("kimi", _)) => "kimi",
+        Some(("gemini", _)) => "gemini",
+        _ => activity.magpie_character.unwrap_or("whale"),
     });
     let (character, zh, en) = PERSONAS
         .iter()
@@ -1008,7 +1678,9 @@ fn format_overlay(
 
 /// Mount points from `allowed_paths` in plugin.yaml. A folder that does not
 /// exist on this machine is not mounted, and reading it finds nothing.
-const WHALE_DIR: &str = "/whale";
+const WHALE_CANDIDATE_DIRS: [&str; 3] = ["/whale", "/whale-desktop", "/whale-appdata"];
+const MAGPIE_CONFIG_DIR: &str = "/magpie";
+const ANTIGRAVITY_BRAIN_DIR: &str = "/antigravity/brain";
 const CODEX_SESSIONS_DIR: &str = "/codex/sessions";
 const CLAUDE_PROJECTS_DIR: &str = "/claude/projects";
 
@@ -1017,6 +1689,7 @@ pub fn collect_ai_agent_overlay(
     locale: BackendLocale,
 ) -> AiAgentOverlay {
     let now_ms = crate::config::now_millis();
+    let day_start_ms = local_day_start_ms(now_ms);
     let deadline = Instant::now() + READ_BUDGET;
     let mut slot = PROGRESS.lock().unwrap();
     let today = local_day(now_ms);
@@ -1027,14 +1700,26 @@ pub fn collect_ai_agent_overlay(
         });
     }
     let progress = slot.as_mut().expect("progress set above");
-    let mut activity = collect_whale(Path::new(WHALE_DIR), now_ms);
+    let mut activity = discover_whale_dir(&WHALE_CANDIDATE_DIRS)
+        .map(|dir| collect_whale(dir, now_ms))
+        .unwrap_or_default();
+    let (antigravity_stats, antigravity_char) = collect_antigravity(
+        &mut progress.antigravity,
+        Path::new(ANTIGRAVITY_BRAIN_DIR),
+        now_ms,
+        day_start_ms,
+        deadline,
+    );
+    activity.antigravity_character = antigravity_char;
     for (source, stats) in [
+        ("antigravity", antigravity_stats),
         (
             "codex",
             collect_codex(
                 &mut progress.codex,
                 Path::new(CODEX_SESSIONS_DIR),
                 now_ms,
+                day_start_ms,
                 deadline,
             ),
         ),
@@ -1044,6 +1729,7 @@ pub fn collect_ai_agent_overlay(
                 &mut progress.claude,
                 Path::new(CLAUDE_PROJECTS_DIR),
                 now_ms,
+                day_start_ms,
                 deadline,
             ),
         ),
@@ -1053,8 +1739,26 @@ pub fn collect_ai_agent_overlay(
         totals.turns = totals.turns.saturating_add(stats.turns);
         totals.latest = totals.latest.max(stats.latest);
     }
-    let port = if settings.magpie_port == AiAgentBridgeConfig::default().magpie_port {
-        activity.port.unwrap_or(settings.magpie_port)
+    // Fold Whale audit records only for sources that had no native log data
+    // today, preventing double-counting when both native logs and audit exist.
+    let audit_sources = std::mem::take(&mut activity.audit_sources);
+    for (source, stats) in audit_sources {
+        let has_native = activity
+            .sources
+            .get(source)
+            .is_some_and(|existing| existing.tokens > 0 || existing.turns > 0);
+        if !has_native {
+            let totals = activity.sources.entry(source).or_default();
+            totals.tokens = totals.tokens.saturating_add(stats.tokens);
+            totals.turns = totals.turns.saturating_add(stats.turns);
+            totals.latest = totals.latest.max(stats.latest);
+        }
+    }
+    let default_port = AiAgentBridgeConfig::default().magpie_port;
+    let port = if settings.magpie_port == 0 || settings.magpie_port == default_port {
+        discover_magpie_port(Path::new(MAGPIE_CONFIG_DIR))
+            .or(activity.port)
+            .unwrap_or(default_port)
     } else {
         settings.magpie_port
     };
@@ -1063,6 +1767,25 @@ pub fn collect_ai_agent_overlay(
     } else {
         None
     };
+    if magpie.as_ref().is_some_and(|status| status.online) {
+        if let Some(usage) = probe_magpie_usage(port, now_ms) {
+            activity.magpie_character = usage.character;
+            for (source, stats) in usage.sources {
+                let has_native = activity
+                    .sources
+                    .get(source)
+                    .is_some_and(|existing| existing.tokens > 0 || existing.turns > 0);
+                let totals = activity.sources.entry(source).or_default();
+                if has_native {
+                    totals.latest = totals.latest.max(stats.latest);
+                } else {
+                    totals.tokens = totals.tokens.saturating_add(stats.tokens);
+                    totals.turns = totals.turns.saturating_add(stats.turns);
+                    totals.latest = totals.latest.max(stats.latest);
+                }
+            }
+        }
+    }
     format_overlay(
         settings,
         locale,
