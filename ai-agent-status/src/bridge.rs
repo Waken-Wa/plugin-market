@@ -1122,7 +1122,8 @@ struct HookEvent {
 #[serde(rename_all = "camelCase")]
 struct WhaleAuditLine {
     at: Option<Timestamp>,
-    data: Option<WhaleAuditData>,
+    /// Required: without it `AuditRecord` would read every flat record as nested.
+    data: WhaleAuditData,
 }
 
 #[derive(Deserialize)]
@@ -1348,7 +1349,7 @@ fn collect_whale(root: &Path, now_ms: i64) -> Activity {
         512 * 1024,
         |record: AuditRecord| match record {
             AuditRecord::Nested(line) => {
-                let Some(data) = line.data else { return };
+                let data = line.data;
                 if data.stage.as_deref() != Some("complete") {
                     return;
                 }
