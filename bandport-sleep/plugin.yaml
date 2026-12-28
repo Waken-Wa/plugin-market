@@ -1,0 +1,88 @@
+id: bandport-sleep
+name:
+  zh-CN: BandPort 睡眠状态
+  en-US: BandPort sleep status
+version: 0.1.0
+platforms:
+  - android
+  - windows
+  - macos
+  - linux
+force_rewrite: true
+description:
+  zh-CN: 接收 BandPort 手环实时状态与睡眠同步广播，区分准备睡觉/上床、已睡着与刚醒来（sleep_full=1 完整睡眠报告摘要）。
+  en-US: Receives BandPort band state and sleep sync broadcasts to distinguish bedtime, asleep, and recently awake with a completed sleep summary.
+entry: plugin.wasm
+hooks:
+  - provide
+  - metadata
+interval_ms: 10000
+broadcasts:
+  - action: com.bandport.health.ACTION_STATE_EVENT
+    request_action: com.bandport.health.ACTION_REQUEST_STATE
+    request_package: com.bandport.health
+    key_extra: event_type
+site:
+  card_css: |
+    .plugin-card[data-plugin="bandport-sleep"] {
+      border-color: rgba(124, 108, 240, 0.28);
+    }
+settings:
+  - key: override_when_sleeping
+    type: toggle
+    label:
+      zh-CN: 睡着时替换设备状态
+      en-US: Replace device status while asleep
+    help:
+      zh-CN: 手环检测到已睡着时，用「正在睡觉」替换设备状态（锁屏/息屏时同样生效）。
+      en-US: Replaces the device status with "Sleeping" while the band reports asleep (works while locked).
+    default: true
+  - key: override_when_bedtime
+    type: toggle
+    label:
+      zh-CN: 准备睡觉 / 上床时替换状态
+      en-US: Replace device status during bedtime
+    help:
+      zh-CN: 手环开启睡眠模式（或同步到未结束睡眠段）但尚未入睡时，显示「准备睡觉」。
+      en-US: Shows "In Bed" when sleep mode is enabled on the band before falling asleep.
+    default: true
+  - key: dnd_as_sleep
+    type: select
+    label:
+      zh-CN: 手机勿扰模式视为睡眠状态
+      en-US: Treat phone Do Not Disturb as sleep
+    help:
+      zh-CN: 检测到手机开启勿扰模式（DND）时，即使手环未上报睡着或未连接，也可上报为睡眠状态。
+      en-US: Reports a sleep status when phone Do Not Disturb (DND) is active, even without a band asleep signal.
+    default: "off"
+    options:
+      - { value: "off", label: { zh-CN: 关闭, en-US: Off } }
+      - { value: "asleep", label: { zh-CN: 上报为「正在睡觉」, en-US: Report as "Sleeping" } }
+      - { value: "in_bed", label: { zh-CN: 上报为「准备睡觉 / 已上床」, en-US: Report as "In Bed" } }
+  - key: dnd_require_screen_off
+    type: toggle
+    label:
+      zh-CN: 勿扰仅在锁屏 / 息屏时生效
+      en-US: Only trigger DND sleep while screen is locked
+    help:
+      zh-CN: 开启后，亮屏使用手机时开勿扰不会误报为睡觉；锁屏或息屏时才生效。
+      en-US: Prevents reporting sleep while actively using the phone with DND on; only triggers when locked or screen off.
+    default: true
+  - key: awake_summary_hours
+    type: number
+    label:
+      zh-CN: 醒来后睡眠报告展示时长（小时）
+      en-US: Keep wake-up summary for (hours)
+    help:
+      zh-CN: 收到完整睡眠报告（sleep_full=1）后，在卡片上展示昨晚睡眠摘要的小时数；设为 0 表示仅在睡眠期间展示。
+      en-US: Hours to display the completed sleep report card after waking up (0 disables the post-wake summary).
+    default: 4
+  - key: show_battery
+    type: toggle
+    label:
+      zh-CN: 在卡片显示手环电量
+      en-US: Show band battery on card
+    help:
+      zh-CN: 开启后会在睡眠卡片中附带当前手环电量。
+      en-US: Appends current band battery level to the card when connected.
+    default: false

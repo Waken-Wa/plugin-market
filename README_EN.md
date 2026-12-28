@@ -16,6 +16,7 @@ Official WASM plugins, UI themes, and examples for [Waken-Wa Reporter](https://g
 | Plugin | Package | Platforms | Permissions | What it does |
 | --- | --- | --- | --- | --- |
 | [AI Agent Status](./ai-agent-status) | `ai-agent-status-<version>.zip` | Desktop | Network (`127.0.0.1`), Filesystem, UI script, Activity control | Automatically discovers and tracks local Magpie, Whale, Antigravity, Claude Code, and Codex usage; reports status while active with an optional site card |
+| [BandPort Sleep Status](./bandport-sleep) | `bandport-sleep-<version>.zip` | Android, Desktop | App broadcasts (`com.bandport.health.ACTION_STATE_EVENT`), Activity control | Receives BandPort band state and sleep sync broadcasts (with optional phone DND fallback) to distinguish bedtime, asleep, and wake-up sleep summary cards |
 | [Discord Status](./discord-status) | `discord-status-<version>.zip` | Desktop | Local IPC (`discord-ipc-*`), Report access | Syncs the active app, window title, or playing media to Discord Rich Presence after each accepted report |
 | [Material Design 3 Theme](./md3-theme) | `md3-theme-<version>.zip` | Desktop, Android | UI style, UI script | Restyles the client into Material Design 3 (Material You) with 5 color palettes, Light/Dark/System modes, and Standard/Expressive shapes |
 
