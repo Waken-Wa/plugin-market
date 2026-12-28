@@ -231,11 +231,12 @@ fn read_lines<Record: DeserializeOwned>(path: &Path, limit: u64, mut consume: im
 
 /// Each call reads at most this long, so it stays safely inside the host's
 /// 2-second call limit even alongside directory checks.
-const READ_BUDGET: Duration = Duration::from_millis(800);
+const READ_BUDGET: Duration = Duration::from_millis(450);
+const CLAUDE_SCAN_BUDGET: Duration = Duration::from_millis(90);
 const MAX_LINE: u64 = 4 * 1024 * 1024;
 const FAST_SEEK_THRESHOLD: u64 = 4 * 1024 * 1024;
 const FAST_SEEK_BACKTRACK: u64 = 128 * 1024;
-const SCAN_CACHE_TTL: Duration = Duration::from_secs(30);
+const SCAN_CACHE_TTL: Duration = Duration::from_secs(120);
 
 /// Checks if the prefix of `haystack` contains any of the ASCII needles
 /// (fast byte scan to skip deserializing multi-megabyte tool-output lines).
@@ -449,7 +450,11 @@ fn recent_files(root: &Path, now_ms: i64, deadline: Instant) -> (Vec<PathBuf>, b
         let Ok(entries) = fs::read_dir(folder) else {
             continue;
         };
-        for entry in entries.flatten() {
+        for (idx, entry) in entries.flatten().enumerate() {
+            if idx % 16 == 15 && Instant::now() >= deadline {
+                completed = false;
+                break;
+            }
             let path = entry.path();
             let Ok(kind) = entry.file_type() else {
                 continue;
@@ -471,12 +476,92 @@ fn recent_files(root: &Path, now_ms: i64, deadline: Instant) -> (Vec<PathBuf>, b
                 }
             }
         }
+        if !completed {
+            break;
+        }
     }
     files.sort_unstable_by(|left, right| right.cmp(left));
     (
         files.into_iter().take(40).map(|(_, path)| path).collect(),
         completed,
     )
+}
+
+/// Resumable directory scanner for large trees (e.g. Claude projects with hundreds
+/// of historical logs) so a partial scan finishes across a few polls instead of
+/// restarting from scratch and burning the read budget on every call.
+#[derive(Default)]
+struct IncrementalScan {
+    active: bool,
+    pending_dirs: Vec<PathBuf>,
+    pending_files: Vec<PathBuf>,
+    found: Vec<(Duration, PathBuf)>,
+    last_completed: Option<Instant>,
+}
+
+impl IncrementalScan {
+    fn step(&mut self, root: &Path, now_ms: i64, deadline: Instant) -> Option<Vec<PathBuf>> {
+        if !self.active {
+            if self
+                .last_completed
+                .is_some_and(|t| t.elapsed() < SCAN_CACHE_TTL)
+            {
+                return None;
+            }
+            self.active = true;
+            self.pending_dirs.clear();
+            self.pending_files.clear();
+            self.found.clear();
+            self.pending_dirs.push(root.to_owned());
+        }
+
+        while Instant::now() < deadline {
+            if let Some(path) = self.pending_files.pop() {
+                let Some(modified) = plain_metadata(&path)
+                    .filter(fs::Metadata::is_file)
+                    .and_then(|metadata| metadata.modified().ok())
+                    .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                else {
+                    continue;
+                };
+                let age = now_ms.saturating_sub(modified.as_millis() as i64);
+                if (0..=36 * 3_600_000).contains(&age) {
+                    self.found.push((modified, path));
+                }
+                continue;
+            }
+            let Some(folder) = self.pending_dirs.pop() else {
+                break;
+            };
+            if !readable_directory(&folder) {
+                continue;
+            }
+            let Ok(entries) = fs::read_dir(folder) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let Ok(kind) = entry.file_type() else {
+                    continue;
+                };
+                if kind.is_dir() {
+                    self.pending_dirs.push(path);
+                } else if kind.is_file() && path.extension().is_some_and(|ext| ext == "jsonl") {
+                    self.pending_files.push(path);
+                }
+            }
+        }
+
+        if self.pending_dirs.is_empty() && self.pending_files.is_empty() {
+            let mut files = std::mem::take(&mut self.found);
+            files.sort_unstable_by(|left, right| right.cmp(left));
+            self.active = false;
+            self.last_completed = Some(Instant::now());
+            Some(files.into_iter().take(40).map(|(_, path)| path).collect())
+        } else {
+            None
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -604,15 +689,37 @@ struct CodexProgress {
     cached_paths: Vec<PathBuf>,
 }
 
-fn codex_today_files(root: &Path, now_ms: i64, deadline: Instant) -> Vec<PathBuf> {
+fn codex_recent_day_files(root: &Path, now_ms: i64, deadline: Instant) -> (Vec<PathBuf>, bool) {
     let Some(today) = local_day(now_ms) else {
-        return Vec::new();
+        return (Vec::new(), false);
     };
-    let day_dir = root.join(today.format("%Y/%m/%d").to_string());
-    if !readable_directory(&day_dir) {
-        return Vec::new();
+    let has_year_layout = readable_directory(&root.join(today.format("%Y").to_string()))
+        || today
+            .pred_opt()
+            .is_some_and(|d| readable_directory(&root.join(d.format("%Y").to_string())));
+    if !has_year_layout {
+        return (Vec::new(), false);
     }
-    recent_files(&day_dir, now_ms, deadline).0
+    let mut dirs = Vec::with_capacity(3);
+    if let Some(yesterday) = today.pred_opt() {
+        dirs.push(root.join(yesterday.format("%Y/%m/%d").to_string()));
+    }
+    dirs.push(root.join(today.format("%Y/%m/%d").to_string()));
+    if let Some(tomorrow) = today.succ_opt() {
+        dirs.push(root.join(tomorrow.format("%Y/%m/%d").to_string()));
+    }
+    let mut files = Vec::new();
+    for day_dir in dirs {
+        if Instant::now() >= deadline {
+            break;
+        }
+        if !readable_directory(&day_dir) {
+            continue;
+        }
+        let (found, _) = recent_files(&day_dir, now_ms, deadline);
+        files.extend(found);
+    }
+    (files, true)
 }
 
 fn collect_codex(
@@ -629,19 +736,19 @@ fn collect_codex(
         last_scan,
         cached_paths,
     } = progress;
-    if last_scan.is_none_or(|t| t.elapsed() >= SCAN_CACHE_TTL) {
+    if !readable_directory(root) {
+        return Stats::default();
+    }
+    let (day_files, used_day_layout) = codex_recent_day_files(root, now_ms, deadline);
+    if used_day_layout {
+        *cached_paths = day_files;
+    } else if last_scan.is_none_or(|t| t.elapsed() >= SCAN_CACHE_TTL) {
         let (found, completed) = recent_files(root, now_ms, deadline);
         if completed || cached_paths.is_empty() {
             *cached_paths = found;
         }
         if completed {
             *last_scan = Some(Instant::now());
-        }
-    } else {
-        for path in codex_today_files(root, now_ms, deadline) {
-            if !cached_paths.contains(&path) {
-                cached_paths.insert(0, path);
-            }
         }
     }
     const CODEX_NEEDLES: &[&[u8]] = &[
@@ -789,7 +896,7 @@ struct ClaudeProgress {
     messages: HashMap<String, u64>,
     tokens: u64,
     latest: Option<i64>,
-    last_scan: Option<Instant>,
+    scanner: IncrementalScan,
     cached_paths: Vec<PathBuf>,
 }
 
@@ -805,17 +912,15 @@ fn collect_claude(
         messages,
         tokens: total_tokens,
         latest,
-        last_scan,
+        scanner,
         cached_paths,
     } = progress;
-    if last_scan.is_none_or(|t| t.elapsed() >= SCAN_CACHE_TTL) {
-        let (found, completed) = recent_files(root, now_ms, deadline);
-        if completed || cached_paths.is_empty() {
-            *cached_paths = found;
-        }
-        if completed {
-            *last_scan = Some(Instant::now());
-        }
+    if !readable_directory(root) {
+        return Stats::default();
+    }
+    let scan_deadline = deadline.min(Instant::now() + CLAUDE_SCAN_BUDGET);
+    if let Some(found) = scanner.step(root, now_ms, scan_deadline) {
+        *cached_paths = found;
     }
     const CLAUDE_NEEDLES: &[&[u8]] = &[b"\"assistant\"", b"\"turn_duration\""];
     for path in cached_paths.iter() {
@@ -919,7 +1024,11 @@ struct AntigravityProgress {
     latest_model: Option<(i64, String)>,
 }
 
-fn recent_antigravity_transcripts(brain_root: &Path, now_ms: i64) -> Vec<PathBuf> {
+fn recent_antigravity_transcripts(
+    brain_root: &Path,
+    now_ms: i64,
+    deadline: Instant,
+) -> Vec<PathBuf> {
     if !readable_directory(brain_root) {
         return Vec::new();
     }
@@ -928,6 +1037,9 @@ fn recent_antigravity_transcripts(brain_root: &Path, now_ms: i64) -> Vec<PathBuf
     };
     let mut files = Vec::new();
     for entry in entries.flatten() {
+        if Instant::now() >= deadline {
+            break;
+        }
         let Ok(kind) = entry.file_type() else {
             continue;
         };
@@ -972,7 +1084,7 @@ fn collect_antigravity(
         b"\"CHECKPOINT\"",
         b"\"USER_INPUT\"",
     ];
-    for path in recent_antigravity_transcripts(brain_root, now_ms) {
+    for path in recent_antigravity_transcripts(brain_root, now_ms, deadline) {
         if Instant::now() >= deadline {
             break;
         }
@@ -1548,19 +1660,30 @@ struct MagpieSnapshot {
 }
 
 struct Magpie {
-    /// Requests in a row that were aborted.
+    /// Usage requests in a row that were aborted.
     failures: u32,
     next_request: Option<Instant>,
+    /// Quota requests in a row that were aborted.
+    quota_failures: u32,
+    next_quota_request: Option<Instant>,
+    low_quota: bool,
     snapshot: Option<MagpieSnapshot>,
 }
 
 static MAGPIE: Mutex<Magpie> = Mutex::new(Magpie {
     failures: 0,
     next_request: None,
+    quota_failures: 0,
+    next_quota_request: None,
+    low_quota: false,
     snapshot: None,
 });
 
 const MAGPIE_INTERVAL: Duration = Duration::from_secs(10);
+/// `/v1/magpie/quotas` may trigger live upstream refreshes (1s+), so poll it on
+/// a slower cadence than local `/v1/magpie/usage/requests`.
+const MAGPIE_QUOTA_INTERVAL: Duration = Duration::from_secs(180);
+const MAGPIE_QUOTA_MAX_ELAPSED: Duration = Duration::from_millis(450);
 /// Doubles with every failure in a row, up to 16 minutes. An aborted call never
 /// gives its stack back, and the plugin breaks after about 1000 of them.
 const MAGPIE_RETRY: Duration = Duration::from_secs(60);
@@ -1584,46 +1707,99 @@ fn magpie_port(settings: &AiAgentBridgeConfig) -> Option<u16> {
         .or_else(|| readable_directory(magpie_root).then_some(default_port))
 }
 
-/// Asks Magpie for quotas and usage; `collect_ai_agent_overlay` uses the answer.
+/// Asks Magpie for usage and quotas; `collect_ai_agent_overlay` uses the answer.
 ///
 /// When a request fails or runs into the 2-second call limit, the host aborts
 /// the whole hook call and nothing after the request runs. So this is called
 /// from a hook whose result does not matter, holds no lock during a request,
-/// and sets up the retry beforehand. `now` skips the wait, for a user's click.
+/// and sets up the retry beforehand. Fast local usage is fetched first so a
+/// slow upstream refresh on `/v1/magpie/quotas` never drops today's usage or
+/// forces a multi-minute blackout. `now` skips the wait, for a user's click.
 pub fn refresh_magpie(settings: &AiAgentBridgeConfig, now: bool) {
-    {
+    let call_start = Instant::now();
+    let (usage_due, quota_due, had_snapshot) = {
         let mut magpie = MAGPIE.lock().unwrap();
-        if !now && magpie.next_request.is_some_and(|at| Instant::now() < at) {
+        let usage_due = now || magpie.next_request.is_none_or(|at| Instant::now() >= at);
+        let quota_due = now
+            || magpie
+                .next_quota_request
+                .is_none_or(|at| Instant::now() >= at);
+        if !usage_due && !quota_due {
             return;
         }
-        let wait = MAGPIE_RETRY * (1 << magpie.failures.min(MAGPIE_RETRY_DOUBLINGS));
-        *magpie = Magpie {
-            failures: magpie.failures + 1,
-            next_request: Some(Instant::now() + wait),
-            snapshot: None,
-        };
-    }
+        let had_snapshot = magpie.snapshot.is_some();
+        if usage_due {
+            let wait = MAGPIE_RETRY * (1 << magpie.failures.min(MAGPIE_RETRY_DOUBLINGS));
+            magpie.failures += 1;
+            magpie.next_request = Some(Instant::now() + wait);
+            magpie.snapshot = None;
+        }
+        (usage_due, quota_due, had_snapshot)
+    };
     if !settings.enable_magpie_probe {
+        let mut magpie = MAGPIE.lock().unwrap();
+        magpie.snapshot = None;
+        magpie.low_quota = false;
+        magpie.next_request = Some(Instant::now() + MAGPIE_INTERVAL);
+        magpie.next_quota_request = Some(Instant::now() + MAGPIE_QUOTA_INTERVAL);
         return;
     }
     let Some(port) = magpie_port(settings) else {
+        if quota_due {
+            let mut magpie = MAGPIE.lock().unwrap();
+            let wait = MAGPIE_RETRY * (1 << magpie.quota_failures.min(MAGPIE_RETRY_DOUBLINGS));
+            magpie.quota_failures += 1;
+            magpie.next_quota_request = Some(Instant::now() + wait);
+        }
         return;
     };
     let now_ms = crate::config::now_millis();
-    let snapshot = magpie_low_quota(port).map(|low_quota| {
-        let (sources, character) = magpie_usage(port, now_ms).unwrap_or_default();
-        MagpieSnapshot {
-            day: local_day(now_ms),
-            low_quota,
-            sources,
-            character,
+    let today = local_day(now_ms);
+    let mut usage_ok = false;
+    if usage_due {
+        let usage = magpie_usage(port, now_ms);
+        let mut magpie = MAGPIE.lock().unwrap();
+        magpie.failures = 0;
+        magpie.next_request = Some(Instant::now() + MAGPIE_INTERVAL);
+        if let Some((sources, character)) = usage {
+            usage_ok = true;
+            magpie.snapshot = Some(MagpieSnapshot {
+                day: today,
+                low_quota: magpie.low_quota,
+                sources,
+                character,
+            });
         }
-    });
-    *MAGPIE.lock().unwrap() = Magpie {
-        failures: 0,
-        next_request: Some(Instant::now() + MAGPIE_INTERVAL),
-        snapshot,
-    };
+    }
+
+    let skip_cold_start = usage_due && !had_snapshot && usage_ok && !now;
+    if quota_due && !skip_cold_start && call_start.elapsed() <= MAGPIE_QUOTA_MAX_ELAPSED {
+        {
+            let mut magpie = MAGPIE.lock().unwrap();
+            let wait = MAGPIE_RETRY * (1 << magpie.quota_failures.min(MAGPIE_RETRY_DOUBLINGS));
+            magpie.quota_failures += 1;
+            magpie.next_quota_request = Some(Instant::now() + wait);
+        }
+        let low = magpie_low_quota(port);
+        let mut magpie = MAGPIE.lock().unwrap();
+        magpie.quota_failures = 0;
+        magpie.next_quota_request = Some(Instant::now() + MAGPIE_QUOTA_INTERVAL);
+        if let Some(low_quota) = low {
+            magpie.low_quota = low_quota;
+            if let Some(snapshot) = magpie.snapshot.as_mut() {
+                snapshot.low_quota = low_quota;
+            } else {
+                magpie.snapshot = Some(MagpieSnapshot {
+                    day: today,
+                    low_quota,
+                    sources: BTreeMap::new(),
+                    character: None,
+                });
+            }
+        } else if !usage_ok {
+            magpie.low_quota = false;
+        }
+    }
 }
 
 fn format_overlay(
